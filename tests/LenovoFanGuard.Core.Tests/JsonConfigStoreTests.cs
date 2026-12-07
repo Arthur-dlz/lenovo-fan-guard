@@ -202,7 +202,7 @@ public sealed class JsonConfigStoreTests : IDisposable
     }
 
     [Fact]
-    public void SaveTwice_OverwritesAtomically_AndLeavesNoTempFiles()
+    public void SaveTwice_Overwrites_AndLeavesNoTempFiles()
     {
         var store = NewStore();
         store.Save(new ThermalPolicyConfig { HighThresholdCelsius = 76 });
@@ -211,6 +211,31 @@ public sealed class JsonConfigStoreTests : IDisposable
         Assert.Equal(77, store.Load().HighThresholdCelsius);
         var file = Assert.Single(Directory.GetFiles(_root));
         Assert.Equal("config.json", Path.GetFileName(file));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
+    [Fact]
+    public void Save_WhenTargetCannotBeReplaced_ThrowsAndLeavesOldFileIntact_WithoutTempFiles()
+    {
+        var store = NewStore();
+        var oldJson = """{"HighThresholdCelsius":70}""";
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(ConfigPath, oldJson);
+
+        // 持有目标文件的读句柄，共享模式允许写入但不允许删除：原子替换
+        // （临时文件 + File.Move overwrite）必须失败并保留旧文件完整；若 Save 退化为
+        // 直接覆写目标（FileMode.Create 截断），本断言会失败——以此锁住原子语义。
+        using (var hold = new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            var ex = Record.Exception(
+                () => store.Save(new ThermalPolicyConfig { HighThresholdCelsius = 80 }));
+            Assert.NotNull(ex);
+            Assert.True(
+                ex is IOException or UnauthorizedAccessException,
+                $"原子替换被目标锁阻断时应抛 IO/访问异常，实际抛出 {ex.GetType().Name}：{ex.Message}");
+        }
+
+        Assert.Equal(oldJson, File.ReadAllText(ConfigPath));
         Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
     }
 
