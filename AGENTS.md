@@ -27,7 +27,7 @@
   ```
 
   注意：node 版本目录会换代（22.22.2-6 已删），上列 22.23.4-6 为当前实测可用路径。
-- **.NET**：目标 .NET 10（C# / WinForms）。本机当前只有 10.0.15 Runtime、无 SDK；用 `winget install Microsoft.DotNet.SDK.10 --accept-source-agreements --accept-package-agreements`（蓝图 Phase 0 已授权），装不上再退 `.NET 8` SDK。
+- **.NET**：目标 .NET 10（C# / WinForms）。本机 SDK 已装：`dotnet --list-sdks` 实测 `10.0.404 [C:\Program Files\dotnet\sdk]`（Runtime 仍为 10.0.15 三件套）；换机或缺失时用 `winget install Microsoft.DotNet.SDK.10 --accept-source-agreements --accept-package-agreements`（蓝图 Phase 0 已授权），装不上再退 `.NET 8` SDK。
 - **构建/测试命令**：禁止交互式等待，输出重定向到日志文件再读取；退出码是唯一判定。`dotnet test` 中文本地化文案实测：带 `--logger "console;verbosity=normal"` 输出「测试总数: N」，不带 logger 输出「总计: N」（英文环境 `Total: N`）——日志文案断言必须与 logger 设置一致，门禁判定以退出码为准。
 - **WinForms 仪表盘/实机验证**：LibreHardwareMonitorLib 需要管理员权限，UAC 无法自动提权时如实记录 notCovered，不虚构通过。
 
