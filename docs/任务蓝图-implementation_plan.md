@@ -1,5 +1,7 @@
 # LenovoFanGuard — 实施与可持续发展计划
 
+> **实机实测补充约束优先**：`docs/实机实测补充约束-2026-12-06.md` 是实机实测结论，与本蓝图冲突处**一律以它为准**（8.95s 保活、DYTC 三级分级为 v1.0 一等公民、强冷限时默认 3h、S0 必须带 `ES_DISPLAY_REQUIRED`、无管理员时 `GetSystemTimes` 降级）。本蓝图正文已按该约束修正，但实现时仍应直接对照补充约束。
+
 > 目标：打造一个轻量、安全、可测试、可长期演进的 Windows 硬件温控与风扇守护工具（独立仓库），解决联想笔记本（首测机型：`Lenovo V15 G4 IRH / i5-13420H`）在 S0 Modern Standby 下**息屏跑后台任务导致风扇停转与过热降频**的核心痛点。
 
 ---
@@ -11,7 +13,7 @@
 | 验证项 | 实测结论 |
 |---|---|
 | **风扇强冷接口 (`\\.\EnergyDrv`)** | `IOCTL 0x831020C0` 写入 `{6, 1, 1}` 切强冷、`{6, 1, 0}` 恢复默认；`IOCTL 0x831020C4` 读入 `14` 返回状态（实测 `133` = 正常，`3` = 全速）。**无需管理员即可调用，零卡死。** |
-| **强冷保活机制** | 联想固件自带除尘/强冷模式约 ~9 秒自动回落，需每 `8.98s` 刷新一次（`NORMAL → FAST`）维持持续满转。 |
+| **强冷保活机制** | 联想固件自带除尘/强冷模式约 ~9 秒自动回落，需每 `8.95s` 刷新一次（`NORMAL → FAST`）维持持续满转（实机实测值，见补充约束 §2）。 |
 | **DYTC 性能档位 (`0x8310213C`)** | 查询返回有效值 `0x50000101`，可在 v1.1 扩展 `Fn+Q` 三档（野兽/智能/节能）软切。 |
 | **温度读取边界** | 普通权限仅能读到 ACPI 主板热区（`\_tz.tz00 ≈ 27.9°C`，不反映 CPU 核心温度）；需通过 `LibreHardwareMonitorLib`（管理员权限）获取真实的 CPU Package/Core 温度、功耗（W）、频率与降频标志。 |
 | **息屏停转根因** | 本机启用 S0 低电量待机 + `Intel IPF/DTT`；插电 5 分钟息屏触发“离开/低噪”热策略，电池 3 分钟进入被动散热+睡眠。 |
@@ -47,7 +49,7 @@ lenovo-fan-guard/
 │   │   ├── Hardware/
 │   │   │   ├── IFanController.cs
 │   │   │   ├── IEnergyDrvTransport.cs
-│   │   │   └── EnergyDrvFanController.cs   # IOCTL 封装 + 8.98s 强冷保活 + 退出安全回落
+│   │   │   └── EnergyDrvFanController.cs   # IOCTL 封装 + 8.95s 强冷保活 + 退出安全回落
 │   │   ├── Telemetry/
 │   │   │   ├── ITelemetryProvider.cs
 │   │   │   ├── TelemetrySnapshot.cs        # CPU 温度 / 功耗 / 占用 / 降频状态
@@ -83,7 +85,7 @@ lenovo-fan-guard/
 
 ### 3.2 一键风扇调度（3 种模式）
 1. **自动温控守护（Auto，默认）**：带迟滞防抖动（默认 `≥75°C` 持续 3 秒切强冷，`≤60°C` 持续 5 秒恢复默认），避免风扇在临界温度反复启停。
-2. **锁死强冷满转（Force Max）**：立即切 `FAST` 并启动 `8.98s` 保活循环，适合长时间编译/训练/渲染。
+2. **锁死强冷满转（Force Max）**：立即切 `FAST` 并启动 `8.95s` 保活循环，适合长时间编译/训练/渲染；必须带安全超时（默认 3h，2–4h 可配），超时自动回落自动温控（见补充约束 §2）。
 3. **恢复默认（Normal）**：立即归还联想 EC 自主控制。
 
 ### 3.3 后台挂机防息屏停转（核心痛点）
@@ -102,7 +104,7 @@ lenovo-fan-guard/
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|
 | **Phase 0：环境与新仓库初始化** | 用户创建新仓库 → 安装 `.NET 10 SDK` → 搭建 Solution、`docs/`、`ADR`、`.gitignore`、`CI` | `dotnet build` 与 `dotnet test` 绿灯 |
-| **Phase 1：Core 核心层（TDD）** | 先写单测再实现 `ThermalPolicyEngine`、`EnergyDrvFanController`（含 Mock 传输层）、`JsonConfigStore`、`ExecutionStateSleepGuard` | 全部核心单测通过，覆盖迟滞切换、8.98s 保活、异常回落 |
+| **Phase 1：Core 核心层（TDD）** | 先写单测再实现 `ThermalPolicyEngine`、`EnergyDrvFanController`（含 Mock 传输层）、`JsonConfigStore`、`ExecutionStateSleepGuard` | 全部核心单测通过，覆盖迟滞切换、8.95s 保活、异常回落 |
 | **Phase 2：硬件与传感器集成** | 接入真实 `\\.\EnergyDrv` 与 `LibreHardwareMonitorLib`，做 CLI 实机验证 | 实机读取真实 CPU 温度与功耗，模拟升温触发强冷并自动恢复 |
 | **Phase 3：托盘 UI 与纯黑护屏** | 完成 `TrayApplicationContext`、`DashboardForm`、`BlackoutScreenForm`、开机静默自启 | 管理员启动流畅、右键一键切换所有模式、后台挂机实测不降频 |
 | **Phase 4：CI 与打包发布** | 配置 GitHub Actions 自动测试与单文件发布，补齐 `README.md` 与机型适配清单 | 打 tag 可自动生成可分发 `.exe`，形成长期可维护资产 |
