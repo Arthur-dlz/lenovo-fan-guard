@@ -20,4 +20,10 @@ public interface IEnergyDrvTransport
 
     /// <summary>IOCTL 0x8310213C SET 0x0012B001：写 DYTC 官方性能档。</summary>
     void SetDytcPerformance(uint mode);
+
+    /// <summary>
+    /// IOCTL 0x8310213C SET 0x0012B001：写回 DYTC 官方默认性能档。
+    /// 退出/异常/传感器连续失败兜底时，强冷回落 NORMAL(0) 且 DYTC 回本档。
+    /// </summary>
+    void ResetDytcPerformance();
 }

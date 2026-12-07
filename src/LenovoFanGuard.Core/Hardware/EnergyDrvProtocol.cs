@@ -1,0 +1,35 @@
+namespace LenovoFanGuard.Core.Hardware;
+
+/// <summary>
+/// <c>\\.\EnergyDrv</c> 协议常量（实测值见 <c>docs/HARDWARE-PROTOCOL.md</c>）。
+/// 集中在此，避免实现层散落魔数。
+/// </summary>
+public static class EnergyDrvProtocol
+{
+    /// <summary>IOCTL 0x831020C0：写强冷（{6,1,1} 开 / {6,1,0} 关）。</summary>
+    public const uint MaxCoolingWriteIoctl = 0x831020C0;
+
+    /// <summary>IOCTL 0x831020C4：读强冷状态（读 uint32(14)）。</summary>
+    public const uint MaxCoolingReadIoctl = 0x831020C4;
+
+    /// <summary>强冷状态读值：NORMAL。</summary>
+    public const uint MaxCoolingStateNormal = 133;
+
+    /// <summary>强冷状态读值：FAST（全速）。</summary>
+    public const uint MaxCoolingStateFast = 3;
+
+    /// <summary>IOCTL 0x8310213C：DYTC 查询/读写。</summary>
+    public const uint DytcIoctl = 0x8310213C;
+
+    /// <summary>DYTC Query 参数（实测返回 0x50000101）。</summary>
+    public const uint DytcQuery = 0x00000000;
+
+    /// <summary>DYTC GET 性能档参数。</summary>
+    public const uint DytcGet = 0x00000002;
+
+    /// <summary>DYTC 官方默认性能档（SET 写入值，实测返回 0x8012b01）。</summary>
+    public const uint DytcDefaultPerformanceMode = 0x0012B001;
+
+    /// <summary>DYTC SET 默认性能档的实测返回标志。</summary>
+    public const uint DytcSetResult = 0x8012B01;
+}

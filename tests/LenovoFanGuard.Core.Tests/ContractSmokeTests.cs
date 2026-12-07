@@ -7,7 +7,7 @@ using Xunit;
 namespace LenovoFanGuard.Core.Tests;
 
 /// <summary>
-/// t0 契约冒烟：只验证接口/类型契约与默认值对齐《实机实测补充约束》，不触及硬件。
+/// 骨架契约冒烟：只验证接口/类型契约与默认值对齐《实机实测补充约束》，不触及硬件。
 /// </summary>
 public class ContractSmokeTests
 {
@@ -22,6 +22,7 @@ public class ContractSmokeTests
         Assert.Equal(3, cfg.HighDwellSeconds);
         Assert.Equal(5, cfg.LowDwellSeconds);
         Assert.Equal(TimeSpan.FromHours(3), cfg.ForceMaxTimeout);
+        Assert.Equal(85, cfg.CpuUsageThresholdPercent);
     }
 
     [Fact]
@@ -55,6 +56,17 @@ public class ContractSmokeTests
     }
 
     [Fact]
+    public void EnergyDrvProtocol_ExposesMeasuredConstants()
+    {
+        Assert.Equal(0x831020C0u, EnergyDrvProtocol.MaxCoolingWriteIoctl);
+        Assert.Equal(0x831020C4u, EnergyDrvProtocol.MaxCoolingReadIoctl);
+        Assert.Equal(133u, EnergyDrvProtocol.MaxCoolingStateNormal);
+        Assert.Equal(3u, EnergyDrvProtocol.MaxCoolingStateFast);
+        Assert.Equal(0x8310213Cu, EnergyDrvProtocol.DytcIoctl);
+        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcDefaultPerformanceMode);
+    }
+
+    [Fact]
     public void ContractInterfaces_Exist()
     {
         // 编译期/反射检查：六个契约中在 Core 层的四个接口与两个类型均可引用。
@@ -64,5 +76,8 @@ public class ContractSmokeTests
         Assert.NotNull(typeof(ISleepGuard));
         Assert.NotNull(typeof(TelemetrySnapshot));
         Assert.NotNull(typeof(ThermalPolicyConfig));
+
+        // DYTC 回默认档必须有显式入口（退出/异常兜底）。
+        Assert.NotNull(typeof(IEnergyDrvTransport).GetMethod(nameof(IEnergyDrvTransport.ResetDytcPerformance)));
     }
 }
