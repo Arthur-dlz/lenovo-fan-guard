@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [ main, workflow/v1.0-auto ]
+    tags: [ 'v*' ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build
+        run: dotnet build LenovoFanGuard.sln -c Release
+      - name: Test
+        run: dotnet test LenovoFanGuard.sln -c Release --no-build
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish single-file win-x64
+        run: >
+          dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -o out/win-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LenovoFanGuard-win-x64
+          path: out/win-x64/
