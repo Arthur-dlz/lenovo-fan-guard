@@ -17,7 +17,10 @@ public interface IEnergyDrvTransport
 
     /// <summary>
     /// IOCTL 0x8310213C GET 0x00000002：读当前 DYTC 性能档。
-    /// 成功返回 true 并给出档位；读取失败返回 false（调用方视为没有初始档）。
+    /// 成功返回 true 并给出档位；任何读取失败（句柄失效、DeviceIoControl 报错等
+    /// IOCTL/Win32 层失败）必须收敛为返回 false，不得抛异常——调用方依赖 false
+    /// 跳过回写，抛异常会击穿退出兜底（与 <c>ITelemetryProvider</c>「不可用返回
+    /// false、不阻塞 UI」的既有约定对称）。
     /// </summary>
     bool TryGetDytcPerformance(out uint mode);
 
