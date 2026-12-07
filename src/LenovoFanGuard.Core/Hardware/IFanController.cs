@@ -14,7 +14,7 @@ public enum FanLevel
 }
 
 /// <summary>
-/// 风扇控制器契约。实现见 t2 的 <c>EnergyDrvFanController</c>。
+/// 风扇控制器契约。实现见蓝图 Phase 1 的 <c>EnergyDrvFanController</c>。
 /// </summary>
 public interface IFanController
 {

@@ -14,7 +14,7 @@ fully testable Core layer.
 
 Phase 0（仓库骨架与契约）已落地：Solution、Core/App/Tests 三个项目、六个契约
 类型、CI 骨架、硬件协议文档与 ADR 均就位。温控状态机、硬件 IOCTL、托盘 UI、
-传感器接入按 `docs/任务蓝图-implementation_plan.md` 的 t1–t9 逐卡推进。
+传感器接入按 `docs/任务蓝图-implementation_plan.md` 的分阶段路线推进。
 
 ## 快速上手
 

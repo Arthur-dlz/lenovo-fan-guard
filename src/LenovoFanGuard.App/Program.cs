@@ -1,7 +1,7 @@
 namespace LenovoFanGuard.App;
 
 /// <summary>
-/// WinForms 入口骨架。托盘/仪表盘/护屏的真实交互在 t6–t8 落地。
+/// WinForms 入口骨架。托盘/仪表盘/护屏的真实交互在蓝图 Phase 3 落地。
 /// </summary>
 internal static class Program
 {

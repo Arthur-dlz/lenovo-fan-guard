@@ -30,6 +30,8 @@
 - DYTC 官方性能档是自动模式的**常驻底档**（官方安全开度约 70%–85%），约每 **30s**
   周期性续保性能档。
 - 高温/高负载兜底才切 `0x831020C0` 强冷（100%）；低温回落**回落 DYTC 档**，不是 NORMAL。
+- DYTC 默认档 = 官方性能档 `0x0012B001`（SET 写入值）；退出/异常/传感器连续失败兜底时，
+  强冷回落 NORMAL(0) 且 DYTC 写回该默认档。
 
 ## 4. S0 新型待机与 Event 506/507
 
@@ -38,7 +40,9 @@
 - 一旦进入 Event 506，DAM 冻结后台温控进程、EC 停转风扇，直到输入触发 **Event 507**。
 - 挂机护航必须使用 `ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED`
   （或等效 `PowerCreateRequest(PowerRequestDisplayRequired)`）；纯黑护屏只做视觉黑屏。
-- 实机验证：护航开启后息屏 5+ 分钟，`Microsoft-Windows-Kernel-Power` 日志零 Event 506。
+- 实机验证（**待执行，尚未验证**）：护航开启后息屏 5+ 分钟，`Microsoft-Windows-Kernel-Power`
+  日志应零 Event 506；该验证需在 SleepGuard 实现（蓝图 Phase 1）与实机集成（Phase 2）
+  完成后执行，实机结果回填本文件。
 
 ## 5. 温度读取边界
 
