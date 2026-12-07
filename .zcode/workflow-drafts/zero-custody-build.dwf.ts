@@ -150,7 +150,7 @@ const TICKETS: Ticket[] = [
   {
     id: "t1",
     goal: "ThermalPolicyConfig + ThermalPolicyEngine：三级分级（EC 自主/DYTC 性能档/强冷满转）状态机，迟滞防抖 + 强冷限时安全超时",
-    scope: ["src/LenovoFanGuard.Core/Control/"],
+    scope: ["src/LenovoFanGuard.Core/Control/", "tests/LenovoFanGuard.Core.Tests/"],
     acceptance: [
       "自动模式常驻 DYTC 性能档底档：≥75°C（可配 75–80）持续 3 秒切强冷兜底，≤60°C（可配 60–65）持续 5 秒回落 DYTC 档（不是回落 NORMAL）",
       "手动锁死强冷带安全超时：默认 3 小时（2–4h 可配），超时自动回落自动温控",
@@ -162,7 +162,7 @@ const TICKETS: Ticket[] = [
   {
     id: "t2",
     goal: "Hardware 层：EnergyDrv 强冷传输 + DYTC 性能档传输 + EnergyDrvFanController（Mock 传输层）",
-    scope: ["src/LenovoFanGuard.Core/Hardware/"],
+    scope: ["src/LenovoFanGuard.Core/Hardware/", "tests/LenovoFanGuard.Core.Tests/"],
     acceptance: [
       "强冷切换 {6,1,1}/{6,1,0} 与状态读 133(NORMAL)/3(FAST) 语义封装正确（Mock 验证）；写后 EC 翻转 100–200ms 延迟容错",
       "强冷续保：每 8.95s 做 NORMAL→FAST 刷新维持满转（不是 8.98s）",
@@ -174,7 +174,7 @@ const TICKETS: Ticket[] = [
   {
     id: "t3",
     goal: "Persistence/JsonConfigStore：%AppData%\\LenovoFanGuard\\config.json 读写",
-    scope: ["src/LenovoFanGuard.Core/Persistence/"],
+    scope: ["src/LenovoFanGuard.Core/Persistence/", "tests/LenovoFanGuard.Core.Tests/"],
     acceptance: [
       "配置读写、缺省值、损坏文件容错均可单测",
       "阈值/模式/挂机护航配置项与 ThermalPolicyConfig 对齐",
@@ -184,7 +184,7 @@ const TICKETS: Ticket[] = [
   {
     id: "t4",
     goal: "Telemetry 契约实现骨架 + Power/ExecutionStateSleepGuard 防息屏",
-    scope: ["src/LenovoFanGuard.Core/Telemetry/", "src/LenovoFanGuard.Core/Power/"],
+    scope: ["src/LenovoFanGuard.Core/Telemetry/", "src/LenovoFanGuard.Core/Power/", "tests/LenovoFanGuard.Core.Tests/"],
     acceptance: [
       "TelemetrySnapshot（温度/功耗/占用/降频）与 ITelemetryProvider 可 Mock 单测",
       "挂机护航必须 ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED（或等效 PowerCreateRequest(PowerRequestDisplayRequired)）阻断 Event 506：封装与释放路径可单测",
@@ -196,7 +196,7 @@ const TICKETS: Ticket[] = [
   {
     id: "t5",
     goal: "硬件与传感器实测集成：真 EnergyDrv IOCTL + LibreHardwareMonitor + CLI 实机验证工具",
-    scope: ["src/LenovoFanGuard.Core/Hardware/", "src/LenovoFanGuard.Core/Telemetry/", "src/LenovoFanGuard.Cli/", "LenovoFanGuard.sln"],
+    scope: ["src/LenovoFanGuard.Core/Hardware/", "src/LenovoFanGuard.Core/Telemetry/", "src/LenovoFanGuard.Cli/", "LenovoFanGuard.sln", "tests/LenovoFanGuard.Core.Tests/"],
     acceptance: [
       "真 IOCTL 落地（对照 docs/HARDWARE-PROTOCOL.md 与 docs/实机实测补充约束-2026-12-06.md）：EnergyDrv 强冷双 IOCTL + DYTC 0x8310213C 全套（Query/GET/SET）",
       "CLI 验证工具：读温度/功耗/占用、三级档位切换、强冷 8.95s 续保与自动回落、DYTC 30s 续保；LenovoFanGuard.Cli 是蓝图 §2 目录树之外的 Phase 2 补充项目，必须入 sln 受 build/test 门禁覆盖",
@@ -428,6 +428,12 @@ function isInScope(file: string, scope: string[]): boolean {
   });
 }
 
+/** OCR 核实员的 note 是否等于“没有补充”：容忍空串与常见“无”式说法，但不吞掉“无法…”这类真备注。 */
+function isNoNote(note: string): boolean {
+  const s = note.trim();
+  return s === "" || /^(无|无补充|无备注|暂无|none|n\/a)[。.]?$/i.test(s);
+}
+
 async function runBuildTest(): Promise<GateOutcome> {
   try {
     const b = await world.run("dotnet", ["build", SLN, "-v", "q"], { timeoutMs: 600000, output: { tail: 16384 } });
@@ -449,10 +455,15 @@ async function revParseHead(): Promise<string> {
   return r.exitCode === 0 ? r.stdout.trim() : "";
 }
 
-/** ocr 调用（node 直跑 ocr.js）；超时/拉起失败降级为 exitCode=-1 的结果，不打死整跑。 */
+/** ocr 调用（node 直跑 ocr.js）；显式取尾部输出并兜底字符串，超时/拉起失败降级为 exitCode=-1，不打死整跑。 */
 async function safeRunOcr(ocrArgs: string[], timeoutMs: number): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   try {
-    return await world.run("C:/Users/Arthur/.workbuddy/binaries/node/versions/22.23.4-6/node.exe", ocrArgs, { timeoutMs });
+    const r = await world.run("C:/Users/Arthur/.workbuddy/binaries/node/versions/22.23.4-6/node.exe", ocrArgs, { timeoutMs, output: { tail: 262144 } });
+    return {
+      exitCode: typeof r.exitCode === "number" ? r.exitCode : -1,
+      stdout: typeof r.stdout === "string" ? r.stdout : "",
+      stderr: typeof r.stderr === "string" ? r.stderr : "",
+    };
   } catch (e) {
     return { exitCode: -1, stdout: "", stderr: "world.run 异常（超时/拉起失败）：" + String(e) };
   }
@@ -742,9 +753,10 @@ let rangeEnd = await revParseHead();
 const leftoverMustFix: string[] = [];
 const leftoverMinor: string[] = [];
 let integrationNote = "";
+let integrationRescanExit = -1;
 
 phase("集成评审第一遍：阿里OCR 全量扫描");
-const scanRun = await safeRunOcr([OCRJS, "scan", "--repo", REPO, "--audience", "agent", "-f", "json", "--exclude", "**/bin/**,**/obj/**"], 1800000);
+const scanRun = await safeRunOcr([OCRJS, "scan", "--repo", REPO, "--audience", "agent", "-f", "json", "--exclude", "**/bin/**,**/obj/**,**/.zcode/**"], 1800000);
 const scanV = normalizeOcrVerdict(
   await ocrVerifier.ask<OcrVerdict>(
     `集成评审第一遍：阿里 OCR 全量扫描已执行（exit ${scanRun.exitCode}）。stdout（截断）：\n${scanRun.stdout.slice(0, 48000)}\nstderr：\n${scanRun.stderr.slice(0, 2000)}\n\n` +
@@ -756,10 +768,11 @@ if (scanV.mustFix.length > 0) {
   const intFix1 = normalizeImpl(
     await implementer.ask<ImplReport>(`集成扫描必修项：${JSON.stringify(scanV.mustFix)}\n修复并自己提交，重报改动。`),
   );
-  await ensureCommitted(intFix1.changedFiles, [".", "src/", "tests/", "docs/", "README.md", "LenovoFanGuard.sln", ".github/"], "integration: OCR修复");
+  await ensureCommitted(intFix1.changedFiles, ["src/", "tests/", "docs/", "README.md", "LenovoFanGuard.sln", ".github/"], "integration: OCR修复");
   const tipAfterFix = await revParseHead();
   if (tipAfterFix !== tipBeforeFix) {
     const rescan = await safeRunOcr(ocrReviewArgs(rangeEnd, tipAfterFix), 900000);
+    integrationRescanExit = rescan.exitCode;
     const rescanV = normalizeOcrVerdict(
       await ocrVerifier.ask<OcrVerdict>(`集成修复后复核（exit ${rescan.exitCode}）：\n${rescan.stdout.slice(0, 32000)}\n同口径辨伪；上一轮 mustFix：${JSON.stringify(scanV.mustFix)}`),
     );
@@ -789,7 +802,7 @@ for (let round = 1; round <= 2 && integrationVerdict.verdict === "revise"; round
   const intFix2 = normalizeImpl(
     await implementer.ask<ImplReport>(`集成评审待修项：${JSON.stringify(integrationVerdict.findings)}\n修复并自己提交，重报改动。`),
   );
-  await ensureCommitted(intFix2.changedFiles, [".", "src/", "tests/", "docs/", "README.md", "LenovoFanGuard.sln", ".github/"], "integration: 集成修复");
+  await ensureCommitted(intFix2.changedFiles, ["src/", "tests/", "docs/", "README.md", "LenovoFanGuard.sln", ".github/"], "integration: 集成修复");
   const tipAfterFix = await revParseHead();
   if (tipAfterFix === tipBeforeFix) {
     integrationVerdict = { verdict: "revise", findings: [...integrationVerdict.findings, "（修复未落地：无提交）"], observations: integrationVerdict.observations };
@@ -910,7 +923,9 @@ const result: WorkflowReport = {
     "UI 手动体验（托盘交互、护屏手感）：需本人实机过一遍",
     "push / 打 tag / GitHub Actions 实跑：按 git-floor 与规矩 1 停在本地，放行命令见报告",
     `git 提交身份为自动化占位（${GIT_NAME}），推送前本人可重写作者`,
-    integrationNote === "无" ? "" : `OCR 备注：${integrationNote}`,
+    isNoNote(integrationNote) ? "" : `OCR 备注：${integrationNote}`,
+    ...(scanRun.exitCode !== 0 ? [`集成 OCR 全量扫描失败（exit ${scanRun.exitCode}），第一遍评审未完成`] : []),
+    ...(integrationRescanExit >= 0 && integrationRescanExit !== 0 ? [`集成 OCR 修复后复核失败（exit ${integrationRescanExit}），修复闭环未经 OCR 复核`] : []),
   ].filter((s) => s !== ""),
 };
 return result;
