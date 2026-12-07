@@ -1,0 +1,18 @@
+.zcode/
+
+# Build outputs
+**/bin/
+**/obj/
+[Dd]ebug/
+[Rr]elease/
+
+# IDE / user files
+.vs/
+.idea/
+*.user
+*.suo
+
+# Local logs and runtime data (artifacts belong in D:/3-huancun/lenovo-fan-guard-build)
+out/
+*.log
+!docs/**/*.log
