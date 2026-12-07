@@ -27,9 +27,12 @@ public static class EnergyDrvProtocol
     /// <summary>DYTC GET 性能档参数。</summary>
     public const uint DytcGet = 0x00000002;
 
-    /// <summary>DYTC 官方默认性能档（SET 写入值，实测返回 0x8012b01）。</summary>
-    public const uint DytcDefaultPerformanceMode = 0x0012B001;
+    /// <summary>
+    /// DYTC 性能档 SET 请求值（实测返回 0x8012b01）。它只是 SET 写入值；
+    /// 本工具没有实测到出厂既有档位，不得赋予「默认」语义。
+    /// </summary>
+    public const uint DytcPerformanceMode = 0x0012B001;
 
-    /// <summary>DYTC SET 默认性能档的实测返回标志。</summary>
+    /// <summary>DYTC SET 性能档的实测返回标志。</summary>
     public const uint DytcSetResult = 0x8012B01;
 }

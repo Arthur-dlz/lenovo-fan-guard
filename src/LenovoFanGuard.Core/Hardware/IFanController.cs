@@ -24,6 +24,10 @@ public interface IFanController
     /// <summary>切换档位；实现负责 EC 翻转延迟（实测 100–200ms）容错。</summary>
     void SetLevel(FanLevel level);
 
-    /// <summary>强制回落 EC 自主控制（NORMAL(0)），用于退出/异常安全兜底。</summary>
+    /// <summary>
+    /// 强制回落 EC 自主控制（NORMAL(0)），用于退出/异常安全兜底。
+    /// DYTC 初始档回写由 <see cref="IEnergyDrvTransport.RestoreDytcPerformance(uint)"/> 负责：
+    /// 启动时 GET 读到初始档才写回；没读到则不写任何 DYTC 值（只停续保）。
+    /// </summary>
     void RestoreDefault();
 }

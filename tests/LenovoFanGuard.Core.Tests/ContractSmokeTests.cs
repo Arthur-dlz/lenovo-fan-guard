@@ -63,7 +63,7 @@ public class ContractSmokeTests
         Assert.Equal(133u, EnergyDrvProtocol.MaxCoolingStateNormal);
         Assert.Equal(3u, EnergyDrvProtocol.MaxCoolingStateFast);
         Assert.Equal(0x8310213Cu, EnergyDrvProtocol.DytcIoctl);
-        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcDefaultPerformanceMode);
+        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcPerformanceMode);
     }
 
     [Fact]
@@ -77,7 +77,22 @@ public class ContractSmokeTests
         Assert.NotNull(typeof(TelemetrySnapshot));
         Assert.NotNull(typeof(ThermalPolicyConfig));
 
-        // DYTC 回默认档必须有显式入口（退出/异常兜底）。
-        Assert.NotNull(typeof(IEnergyDrvTransport).GetMethod(nameof(IEnergyDrvTransport.ResetDytcPerformance)));
+        // DYTC 初始档回写必须有显式入口（退出/异常兜底）。
+        var tryGet = typeof(IEnergyDrvTransport).GetMethod(
+            nameof(IEnergyDrvTransport.TryGetDytcPerformance),
+            new[] { typeof(uint).MakeByRefType() });
+        Assert.NotNull(tryGet);
+        Assert.Equal(typeof(bool), tryGet!.ReturnType);
+        Assert.True(tryGet.GetParameters()[0].IsOut);
+
+        var restore = typeof(IEnergyDrvTransport).GetMethod(
+            nameof(IEnergyDrvTransport.RestoreDytcPerformance),
+            new[] { typeof(uint) });
+        Assert.NotNull(restore);
+        Assert.Equal(typeof(void), restore!.ReturnType);
+
+        // 旧成员：无成功/失败语义的读取与无参回写一律移除。
+        Assert.Null(typeof(IEnergyDrvTransport).GetMethod("GetDytcPerformance"));
+        Assert.Null(typeof(IEnergyDrvTransport).GetMethod("ResetDytcPerformance"));
     }
 }

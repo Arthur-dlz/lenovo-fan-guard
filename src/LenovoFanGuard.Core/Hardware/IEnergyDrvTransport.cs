@@ -15,15 +15,20 @@ public interface IEnergyDrvTransport
     /// <summary>IOCTL 0x8310213C Query 0x00000000：返回 DYTC 能力/状态（实测 0x50000101）。</summary>
     uint QueryDytc();
 
-    /// <summary>IOCTL 0x8310213C GET 0x00000002：读当前 DYTC 性能档。</summary>
-    uint GetDytcPerformance();
+    /// <summary>
+    /// IOCTL 0x8310213C GET 0x00000002：读当前 DYTC 性能档。
+    /// 成功返回 true 并给出档位；读取失败返回 false（调用方视为没有初始档）。
+    /// </summary>
+    bool TryGetDytcPerformance(out uint mode);
 
-    /// <summary>IOCTL 0x8310213C SET 0x0012B001：写 DYTC 官方性能档。</summary>
+    /// <summary>IOCTL 0x8310213C SET 0x0012B001：写 DYTC 性能档。</summary>
     void SetDytcPerformance(uint mode);
 
     /// <summary>
-    /// IOCTL 0x8310213C SET 0x0012B001：写回 DYTC 官方默认性能档。
-    /// 退出/异常/传感器连续失败兜底时，强冷回落 NORMAL(0) 且 DYTC 回本档。
+    /// IOCTL 0x8310213C SET：写回启动时 GET 成功读到的初始档位（initialMode）。
+    /// 退出/异常/传感器连续失败兜底时，强冷回落 NORMAL(0) 且 DYTC 写回初始档。
+    /// 启动时没读到初始档（<see cref="TryGetDytcPerformance"/> 返回 false）则不得调用
+    /// 本方法——此时只停续保，不写任何 DYTC 值。
     /// </summary>
-    void ResetDytcPerformance();
+    void RestoreDytcPerformance(uint initialMode);
 }
