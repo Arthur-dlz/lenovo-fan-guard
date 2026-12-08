@@ -51,9 +51,11 @@
 - 一旦进入 Event 506，DAM 冻结后台温控进程、EC 停转风扇，直到输入触发 **Event 507**。
 - 挂机护航必须使用 `ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED`
   （或等效 `PowerCreateRequest(PowerRequestDisplayRequired)`）；纯黑护屏只做视觉黑屏。
-- 实机验证（**待执行，尚未验证**）：护航开启后息屏 5+ 分钟，`Microsoft-Windows-Kernel-Power`
-  日志应零 Event 506；该验证需在 SleepGuard 实现（蓝图 Phase 1）与实机集成（Phase 2）
-  完成后执行，实机结果回填本文件。
+- 实机验证（2026-12-08 部分执行，详见 `docs/t5-实机验证记录.md`）：CLI
+  `sleepguard --minutes 6` 期间持续持有三标志，同一窗口（近 8 分钟）System 日志
+  `Microsoft-Windows-Kernel-Power` Event 506 计数为 0；但该窗口会话处于交互/亮屏
+  状态，未做「息屏 5+ 分钟」对照，Event 506 阻断效果仍 **notCovered**。
+  原「待执行，尚未验证」的完整息屏对照验证仍未完成。
 
 ## 5. 温度读取边界
 
