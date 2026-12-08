@@ -13,7 +13,10 @@ namespace LenovoFanGuard.Core.Control;
 /// <item>Normal：归还联想 EC 自主控制。</item>
 /// </list>
 /// 超时后本实例的 ForceMax 窗口永久关闭：再次 <see cref="SetMode"/> 请求强冷直接拒绝，
-/// 杜绝「周期性重申 ForceMax」绕过安全超时构成 24×7 死锁；自动高温兜底不受影响。
+/// 杜绝「周期性重申 ForceMax」绕过安全超时构成 24×7 死锁。窗口 deadline 自首次进入起
+/// 固定：退出 ForceMax（切 Auto/Normal）后再进入沿用原 deadline、不重开新窗口，窗口
+/// 耗尽后同样拒绝——总强冷时长始终受一次 <see cref="ThermalPolicyConfig.ForceMaxTimeout"/>
+/// 约束。自动高温兜底不受影响。
 /// </summary>
 public sealed class ThermalPolicyEngine
 {
@@ -21,6 +24,7 @@ public sealed class ThermalPolicyEngine
     private readonly AutoThermalPolicy _policy;
     private readonly TimeProvider _time;
     private DateTimeOffset _forceMaxDeadline;
+    private bool _forceMaxWindowStarted;
 
     public ThermalPolicyEngine(ThermalPolicyConfig config, TimeProvider? timeProvider = null)
     {
@@ -45,7 +49,7 @@ public sealed class ThermalPolicyEngine
     /// <summary>当前应下发到风扇控制器的档位（以状态机最近一次决策为准）。</summary>
     public FanLevel CurrentLevel { get; private set; }
 
-    /// <summary>最近一次 ForceMax 是否因安全超时被强制回落（本实例内锁存）。</summary>
+    /// <summary>最近一次评估是否因安全超时回落（任意一次显式 <see cref="SetMode"/> 清零）。</summary>
     public bool ForceMaxTimedOut { get; private set; }
 
     /// <summary>ForceMax 窗口是否已因安全超时永久关闭（关闭后不得重开）。</summary>
@@ -70,9 +74,10 @@ public sealed class ThermalPolicyEngine
     }
 
     /// <summary>
-    /// 显式切换模式。ForceMax 在窗口已因超时关闭时抛
-    /// <see cref="InvalidOperationException"/>（拒绝重开）；已处于 ForceMax 时重申
-    /// 不重置 deadline（周期性重申不延长窗口）。Auto 常驻 DYTC 性能档，Normal 归还 EC。
+    /// 显式切换模式。ForceMax 的 deadline 自首次进入起固定：退出再进沿用原 deadline
+    /// （不重开新窗口），窗口已耗尽或已因超时关闭时抛
+    /// <see cref="InvalidOperationException"/>；已处于 ForceMax 时重申不重置 deadline。
+    /// Auto 常驻 DYTC 性能档，Normal 归还 EC。
     /// </summary>
     public void SetMode(ThermalMode mode)
     {
@@ -91,7 +96,20 @@ public sealed class ThermalPolicyEngine
                     return;
                 }
 
-                _forceMaxDeadline = _time.GetUtcNow() + _config.ForceMaxTimeout;
+                if (!_forceMaxWindowStarted)
+                {
+                    // 首次进入：从现在起算完整窗口。
+                    _forceMaxDeadline = _time.GetUtcNow() + _config.ForceMaxTimeout;
+                    _forceMaxWindowStarted = true;
+                }
+                else if (_time.GetUtcNow() >= _forceMaxDeadline)
+                {
+                    // 退出再进也不得绕过安全超时：原窗口已耗尽即永久关闭。
+                    ForceMaxWindowClosed = true;
+                    throw new InvalidOperationException(
+                        "强冷窗口已耗尽，本实例不再接受 ForceMax。");
+                }
+
                 Mode = ThermalMode.ForceMax;
                 CurrentLevel = FanLevel.MaxCooling;
                 ForceMaxTimedOut = false;

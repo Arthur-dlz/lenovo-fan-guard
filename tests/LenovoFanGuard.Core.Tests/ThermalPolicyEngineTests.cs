@@ -78,6 +78,38 @@ public sealed class ThermalPolicyEngineTests
     }
 
     [Fact]
+    public void SetMode_ForceMax_ReenteredBeforeDeadline_DoesNotRestartWindow()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new ThermalPolicyEngine(new ThermalPolicyConfig(), time);
+        engine.SetMode(ThermalMode.ForceMax);
+        engine.SetMode(ThermalMode.Auto);
+
+        // 退出 ForceMax 再进入也不得重开新窗口：deadline 自首次进入起固定。
+        time.Now += TimeSpan.FromHours(2);
+        engine.SetMode(ThermalMode.ForceMax);
+
+        Assert.Equal(ThermalMode.ForceMax, engine.Mode);
+        Assert.Equal(TimeSpan.FromHours(1), engine.RemainingForceMaxTime);
+        Assert.False(engine.ForceMaxWindowClosed);
+    }
+
+    [Fact]
+    public void SetMode_ForceMax_ReenteredAfterWindowExpired_IsRejected()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new ThermalPolicyEngine(new ThermalPolicyConfig(), time);
+        engine.SetMode(ThermalMode.ForceMax);
+        engine.SetMode(ThermalMode.Normal);
+
+        // 原窗口已耗尽：退出再进同样拒绝，总强冷时长受一次 ForceMaxTimeout 约束。
+        time.Now += TimeSpan.FromHours(3);
+        Assert.Throws<InvalidOperationException>(() => { engine.SetMode(ThermalMode.ForceMax); });
+        Assert.True(engine.ForceMaxWindowClosed);
+        Assert.Equal(ThermalMode.Normal, engine.Mode);
+    }
+
+    [Fact]
     public void SetMode_Normal_ReturnsEcAuto()
     {
         var engine = new ThermalPolicyEngine(new ThermalPolicyConfig(), new FakeTimeProvider());
@@ -121,13 +153,16 @@ public sealed class ThermalPolicyEngineTests
             Assert.Null(engine.Advance(Snapshot(package: 74.9), 1.0));
         }
 
+        // 先切到强冷：低温迟滞只在强冷档才有回落入口（DYTC 档下低 dwell 不触发切换）。
+        Assert.Equal(FanLevel.MaxCooling, engine.Advance(Hot(), 3.0));
+
         for (var i = 0; i < 10; i++)
         {
             Assert.Null(engine.Advance(Snapshot(package: 59.9), 1.0));
             Assert.Null(engine.Advance(Snapshot(package: 60.1), 1.0));
         }
 
-        Assert.Equal(FanLevel.DytcPerformance, engine.CurrentLevel);
+        Assert.Equal(FanLevel.MaxCooling, engine.CurrentLevel);
     }
 
     [Fact]
