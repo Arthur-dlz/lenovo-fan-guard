@@ -238,18 +238,18 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
-    public void RemainingMaxCoolingTime_AfterSetMaxCooling_IsThreeHours()
+    public void RemainingMaxCoolingTime_AfterSetMaxCooling_IsConfiguredSafetyTimeout()
     {
         var time = new FakeTimeProvider();
         var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), time);
 
         controller.SetLevel(FanLevel.MaxCooling);
 
-        Assert.Equal(TimeSpan.FromHours(3), controller.RemainingMaxCoolingTime);
+        Assert.Equal(controller.MaxCoolingSafetyTimeout, controller.RemainingMaxCoolingTime);
     }
 
     [Fact]
-    public void RemainingMaxCoolingTime_AfterOneHour_IsTwoHours()
+    public void RemainingMaxCoolingTime_AfterOneHour_IsTimeoutMinusOneHour()
     {
         var time = new FakeTimeProvider();
         var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), time);
@@ -257,7 +257,7 @@ public sealed class EnergyDrvFanControllerTests
 
         time.Now += TimeSpan.FromHours(1);
 
-        Assert.Equal(TimeSpan.FromHours(2), controller.RemainingMaxCoolingTime);
+        Assert.Equal(controller.MaxCoolingSafetyTimeout - TimeSpan.FromHours(1), controller.RemainingMaxCoolingTime);
     }
 
     [Fact]
@@ -267,7 +267,7 @@ public sealed class EnergyDrvFanControllerTests
         var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), time);
         controller.SetLevel(FanLevel.MaxCooling);
 
-        time.Now += TimeSpan.FromHours(3);
+        time.Now += controller.MaxCoolingSafetyTimeout;
 
         Assert.Equal(TimeSpan.Zero, controller.RemainingMaxCoolingTime);
     }
@@ -279,9 +279,25 @@ public sealed class EnergyDrvFanControllerTests
         var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), time);
         controller.SetLevel(FanLevel.MaxCooling);
 
-        time.Now += TimeSpan.FromHours(3);
+        time.Now += controller.MaxCoolingSafetyTimeout;
         controller.Tick();
 
         Assert.Null(controller.RemainingMaxCoolingTime);
+    }
+
+    [Fact]
+    public void RemainingMaxCoolingTime_CustomTwoHourTimeout_IsTwoHoursThenZero()
+    {
+        var time = new FakeTimeProvider();
+        var controller = new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            time,
+            maxCoolingSafetyTimeout: TimeSpan.FromHours(2));
+
+        controller.SetLevel(FanLevel.MaxCooling);
+        Assert.Equal(TimeSpan.FromHours(2), controller.RemainingMaxCoolingTime);
+
+        time.Now += TimeSpan.FromHours(2);
+        Assert.Equal(TimeSpan.Zero, controller.RemainingMaxCoolingTime);
     }
 }
