@@ -7,4 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="..\LenovoFanGuard.Core\LenovoFanGuard.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LenovoFanGuard.Core.Tests" />
+  </ItemGroup>
 </Project>

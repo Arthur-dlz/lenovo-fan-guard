@@ -12,5 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\LenovoFanGuard.Core\LenovoFanGuard.Core.csproj" />
+    <ProjectReference Include="..\..\src\LenovoFanGuard.Cli\LenovoFanGuard.Cli.csproj" />
   </ItemGroup>
 </Project>

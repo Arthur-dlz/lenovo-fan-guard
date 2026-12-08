@@ -1,0 +1,60 @@
+using LenovoFanGuard.Cli;
+using Xunit;
+
+namespace LenovoFanGuard.Core.Tests;
+
+/// <summary>
+/// CLI 用法与退出码契约：只覆盖 <see cref="CliCommands.Run"/> 中 Execute 之前的纯解析路径。
+/// <para>
+/// 安全边界（硬约束，新增用例前必读）：本类禁止出现 levels 的任何合法参数（含无参默认 2s）、
+/// 也禁止 telemetry/max/dytc/dytc-set/flip/sleepguard 等任何会进入 Execute 的合法组合——
+/// 这些路径会真开 <c>\\.\EnergyDrv</c>、写强冷/DYTC 档位或在测试机上真跑续保循环。
+/// 只允许：空参数/帮助、未知命令、非 -- 开头的畸形参数、非数字值、以及各命令的越界数值。
+/// </para>
+/// </summary>
+public sealed class CliCommandsTests
+{
+    [Fact]
+    public void Run_NoArguments_ReturnsSuccess()
+    {
+        Assert.Equal(0, CliCommands.Run(Array.Empty<string>()));
+    }
+
+    [Theory]
+    [InlineData("-h")]
+    [InlineData("--help")]
+    [InlineData("help")]
+    public void Run_HelpVariants_ReturnSuccess(string arg)
+    {
+        Assert.Equal(0, CliCommands.Run(new[] { arg }));
+    }
+
+    [Theory]
+    [InlineData("bogus")]
+    public void Run_UnknownCommand_ReturnsUsageExitCode(string command)
+    {
+        Assert.Equal(2, CliCommands.Run(new[] { command }));
+    }
+
+    [Theory]
+    [InlineData("telemetry", "oops")]
+    [InlineData("telemetry", "--samples", "abc")]
+    public void Run_MalformedArguments_ReturnUsageExitCode(params string[] args)
+    {
+        Assert.Equal(2, CliCommands.Run(args));
+    }
+
+    [Theory]
+    [InlineData("telemetry", "--samples", "0")]
+    [InlineData("telemetry", "--samples", "61")]
+    [InlineData("levels", "--hold-seconds", "0")]
+    [InlineData("levels", "--hold-seconds", "61")]
+    [InlineData("max", "--seconds", "301")]
+    [InlineData("dytc", "--seconds", "301")]
+    [InlineData("sleepguard", "--minutes", "31")]
+    public void Run_OutOfRangeOptionValues_ReturnUsageExitCode(params string[] args)
+    {
+        // 越界检查先于 Execute：这些调用不会打开设备或写风扇。
+        Assert.Equal(2, CliCommands.Run(args));
+    }
+}
