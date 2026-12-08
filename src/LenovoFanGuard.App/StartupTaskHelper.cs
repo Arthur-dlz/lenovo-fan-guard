@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using System.Security;
 using System.Security.Principal;
 using System.Text;
+using LenovoFanGuard.Core.Startup;
 
 namespace LenovoFanGuard.App;
 
@@ -40,7 +40,10 @@ internal static class StartupTaskHelper
         try
         {
             // 计划任务 XML 用 UTF-16（带 BOM）+ encoding="UTF-16"，schtasks 按声明解析。
-            File.WriteAllText(tempPath, BuildTaskXml(executable), Encoding.Unicode);
+            File.WriteAllText(
+                tempPath,
+                StartupTaskXml.Build(executable, WindowsIdentity.GetCurrent().Name),
+                Encoding.Unicode);
             var result = Execute("/Create", "/TN", TaskName, "/XML", tempPath, "/F");
             return result is { ExitCode: 0 }
                 ? new StartupTaskResult(
@@ -92,44 +95,6 @@ internal static class StartupTaskHelper
 
         error = null;
         return Path.GetFullPath(path);
-    }
-
-    private static string BuildTaskXml(string executable)
-    {
-        var user = SecurityElement.Escape(WindowsIdentity.GetCurrent().Name) ?? string.Empty;
-        var command = SecurityElement.Escape(executable) ?? string.Empty;
-
-        return $"""
-<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>{user}</UserId>
-    </LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>{user}</UserId>
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>HighestAvailable</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Enabled>true</Enabled>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>{command}</Command>
-    </Exec>
-  </Actions>
-</Task>
-""";
     }
 
     /// <summary>无 shell 启动 schtasks；失败/超时返回 null，不抛异常。</summary>
