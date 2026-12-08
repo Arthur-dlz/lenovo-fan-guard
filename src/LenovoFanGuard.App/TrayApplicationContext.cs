@@ -258,7 +258,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _ = RefreshStartupTaskStateAsync();
         };
 
-        _currentIcon = CreateTemperatureIcon(null);
+        _currentIcon = CreateTemperatureIcon(TemperatureBand.Unknown, null);
         _notifyIcon = new NotifyIcon
         {
             Icon = _currentIcon,
@@ -415,8 +415,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// <summary>连续失败兜底；返回如实描述本次是否真的改了档位的提示文案。</summary>
     private string FallBackFromTelemetryFailure()
     {
-        var shouldFallBack = _config.Mode == ThermalMode.ForceMax ||
-                             (_config.Mode == ThermalMode.Auto && _controller.CurrentLevel == FanLevel.MaxCooling);
+        var shouldFallBack = TelemetryFailureFallback.ShouldFallBack(_config.Mode, _controller.CurrentLevel);
         if (!shouldFallBack)
         {
             return _config.Mode == ThermalMode.Normal
@@ -839,17 +838,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         var rounded = temperature is { } value ? (int)Math.Round(value) : int.MinValue;
-        var bucket = temperature switch
-        {
-            null => 0,
-            < 65 => 1,
-            < 80 => 2,
-            _ => 3,
-        };
+        var band = TemperatureBandClassifier.Classify(temperature);
+        var bucket = (int)band;
 
         if (rounded != _iconTemperature || bucket != _iconBucket)
         {
-            var icon = CreateTemperatureIcon(temperature);
+            var icon = CreateTemperatureIcon(band, temperature);
             var previous = _currentIcon;
             _notifyIcon.Icon = icon;
             _currentIcon = icon;
@@ -905,7 +899,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private static Icon CreateTemperatureIcon(double? temperature)
+    private static Icon CreateTemperatureIcon(TemperatureBand band, double? temperature)
     {
         using var bitmap = new Bitmap(32, 32);
         using (var graphics = Graphics.FromImage(bitmap))
@@ -913,12 +907,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.Clear(Color.Transparent);
 
-            var color = temperature switch
+            var color = band switch
             {
-                null => Color.Gray,
-                < 65 => Color.LimeGreen,
-                < 80 => Color.Gold,
-                _ => Color.Red,
+                TemperatureBand.Normal => Color.LimeGreen,
+                TemperatureBand.Warm => Color.Gold,
+                TemperatureBand.Hot => Color.Red,
+                _ => Color.Gray,
             };
             using var brush = new SolidBrush(color);
             graphics.FillEllipse(brush, 1, 1, 30, 30);
