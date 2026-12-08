@@ -211,4 +211,40 @@ public sealed class AutoThermalPolicyTests
         // 78.0 且迟滞只有 1s：硬编码 3s 或误读 LowDwellSeconds(5s) 都会错过。
         Assert.Equal(FanLevel.MaxCooling, policy.Evaluate(Snapshot(package: 78.0), FanLevel.DytcPerformance, 1.0));
     }
+
+    [Fact]
+    public void Evaluate_CustomLowThresholdAndLowDwell_AreHonored()
+    {
+        var policy = new AutoThermalPolicy(new ThermalPolicyConfig
+        {
+            LowThresholdCelsius = 65,
+            LowDwellSeconds = 1,
+        });
+
+        // 65.1 高于自定义低温阈值：即便持续 10s 也不能回落（硬编码 60 会在此处提前回落）。
+        Assert.Null(policy.Evaluate(Snapshot(package: 65.1), FanLevel.MaxCooling, 10.0));
+
+        // 64.9 且低温迟滞只有 1s：硬编码 5s 或误读 HighDwellSeconds(3s) 都会错过。
+        Assert.Equal(FanLevel.DytcPerformance, policy.Evaluate(Snapshot(package: 64.9), FanLevel.MaxCooling, 1.0));
+    }
+
+    [Fact]
+    public void Evaluate_TemperatureOscillatingAcrossThresholds_DoesNotFlap()
+    {
+        var policy = NewPolicy();
+
+        // 高温阈值上下 0.1°C 反复穿越：中间区清零迟滞，始终不触发强冷。
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Null(policy.Evaluate(Snapshot(package: 75.1), FanLevel.DytcPerformance, 1.0));
+            Assert.Null(policy.Evaluate(Snapshot(package: 74.9), FanLevel.DytcPerformance, 1.0));
+        }
+
+        // 低温阈值上下 0.1°C 反复穿越：同样不触发回落（低频信号被中间区清零）。
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.Null(policy.Evaluate(Snapshot(package: 59.9), FanLevel.MaxCooling, 1.0));
+            Assert.Null(policy.Evaluate(Snapshot(package: 60.1), FanLevel.MaxCooling, 1.0));
+        }
+    }
 }

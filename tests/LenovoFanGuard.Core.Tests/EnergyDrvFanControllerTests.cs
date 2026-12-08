@@ -300,4 +300,26 @@ public sealed class EnergyDrvFanControllerTests
         time.Now += TimeSpan.FromHours(2);
         Assert.Equal(TimeSpan.Zero, controller.RemainingMaxCoolingTime);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void Constructor_SafetyTimeoutOutsideTwoToFourHours_Throws(int hours)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            new FakeTimeProvider(),
+            TimeSpan.FromHours(hours)));
+    }
+
+    [Fact]
+    public void Constructor_FourHourSafetyTimeout_IsAccepted()
+    {
+        var controller = new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            new FakeTimeProvider(),
+            TimeSpan.FromHours(4));
+
+        Assert.Equal(TimeSpan.FromHours(4), controller.MaxCoolingSafetyTimeout);
+    }
 }
