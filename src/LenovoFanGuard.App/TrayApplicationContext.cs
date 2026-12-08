@@ -51,6 +51,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private TelemetrySnapshot? _latestSnapshot;
     private int _consecutiveFailures;
     private bool _telemetryFailing;
+    private bool _telemetryFellBack;
     private int _pendingTelemetryTransition;
     private bool _shutDown;
     private bool _timeoutNotified;
@@ -385,6 +386,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 break;
 
             case 2:
+                _telemetryFellBack = false;
                 ShowBalloon("传感器已恢复", "遥测读取恢复正常，自动温控继续。", ToolTipIcon.Info);
                 break;
         }
@@ -403,6 +405,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         _config.Mode = ThermalMode.Auto;
+        _telemetryFellBack = true;
         _timeoutNotified = false;
         _policy.Reset();
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
@@ -496,6 +499,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         _config.Mode = mode;
+        // 用户手动选档后，“本次连续失败已回落”这一历史不再代表当前档位状态。
+        _telemetryFellBack = false;
         _timeoutNotified = false;
         _policy.Reset();
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
@@ -649,6 +654,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _controller.RemainingMaxCoolingTime,
             _config.ForceMaxTimeout,
             telemetryFailing,
+            _telemetryFellBack,
             _timeoutNotified);
     }
 

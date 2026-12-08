@@ -12,6 +12,7 @@ internal sealed record DashboardData(
     TimeSpan? RemainingMaxCooling,
     TimeSpan ForceMaxTimeout,
     bool TelemetryFailing,
+    bool TelemetryFallenBack,
     bool TimeoutNotified);
 
 /// <summary>
@@ -300,7 +301,11 @@ internal sealed class DashboardForm : Form
         SetValue("mode", ModeText(data.Mode));
         SetValue("remaining", FormatRemaining(data.RemainingMaxCooling));
         SetValue("timeout", $"{data.ForceMaxTimeout.TotalHours:0} 小时");
-        SetValue("sensor", data.TelemetryFailing ? "连续失败（已回落安全策略）" : "正常");
+        SetValue("sensor", data.TelemetryFailing
+            ? data.TelemetryFallenBack
+                ? "连续失败（已回落 DYTC 性能档）"
+                : "连续失败（当前模式未切换档位）"
+            : "正常");
         SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
     }
 
