@@ -9,12 +9,44 @@ namespace LenovoFanGuard.Cli;
 /// <summary>
 /// 实机验证工具命令集：遥测、三级档位、强冷/DYTC 续保、EC 翻转与挂机护航。
 /// 所有写档命令 try/finally 兜底 RestoreDefault，命令时长均设上限防止 24×7 死锁 100%。
+/// 写档期间同时挂接进程级急停（Ctrl+C / 进程退出），避免中断后遗留 FAST 或 DYTC 档位。
 /// 退出码：0 成功 / 2 用法错误 / 3 notCovered（设备缺失、无权限、Win32 失败）/ 1 意外。
 /// </summary>
 internal static class CliCommands
 {
     private const int UsageExitCode = 2;
     private const int NotCoveredExitCode = 3;
+
+    private static Action? _emergencyRestore;
+
+    /// <summary>
+    /// 注册进程级急停动作（由 Program.cs 的 CancelKeyPress/ProcessExit 触发）。
+    /// 动作只做 best-effort 回写，失败不回抛——中断现场不追加异常。
+    /// </summary>
+    internal static void SetEmergencyRestore(Action restore) => _emergencyRestore = restore;
+
+    internal static void ClearEmergencyRestore() => _emergencyRestore = null;
+
+    /// <summary>
+    /// 执行并取走急停动作（只跑一次：Ctrl+C 与 ProcessExit 可能连续触发）。
+    /// </summary>
+    internal static void RunEmergencyRestore()
+    {
+        var restore = Interlocked.Exchange(ref _emergencyRestore, null);
+        if (restore is null)
+        {
+            return;
+        }
+
+        try
+        {
+            restore();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"emergency-restore 失败（现场已被中断，不再重试）：{ex.Message}");
+        }
+    }
 
     public static int Run(string[] args)
     {
@@ -100,7 +132,9 @@ internal static class CliCommands
 
         return Execute(() =>
         {
-            var controller = new EnergyDrvFanController();
+            var transport = new EnergyDrvTransport();
+            var controller = new EnergyDrvFanController(transport);
+            SetEmergencyRestore(controller.RestoreDefault);
             try
             {
                 var sequence = new[]
@@ -117,6 +151,7 @@ internal static class CliCommands
             finally
             {
                 controller.RestoreDefault();
+                ClearEmergencyRestore();
             }
 
             return 0;
@@ -134,6 +169,7 @@ internal static class CliCommands
         {
             var transport = new EnergyDrvTransport();
             var controller = new EnergyDrvFanController(transport);
+            SetEmergencyRestore(controller.RestoreDefault);
             try
             {
                 controller.SetLevel(FanLevel.MaxCooling);
@@ -158,6 +194,7 @@ internal static class CliCommands
             finally
             {
                 controller.RestoreDefault();
+                ClearEmergencyRestore();
             }
 
             Console.WriteLine("续保已停止，等待 10s 观察固件自动回落…");
@@ -178,6 +215,7 @@ internal static class CliCommands
         {
             var transport = new EnergyDrvTransport();
             var controller = new EnergyDrvFanController(transport);
+            SetEmergencyRestore(controller.RestoreDefault);
             try
             {
                 controller.SetLevel(FanLevel.DytcPerformance);
@@ -202,6 +240,7 @@ internal static class CliCommands
             finally
             {
                 controller.RestoreDefault();
+                ClearEmergencyRestore();
             }
 
             return 0;
@@ -233,21 +272,34 @@ internal static class CliCommands
             var hasInitial = transport.TryGetDytcPerformance(out var initial);
             Console.WriteLine(hasInitial ? $"initial=0x{initial:X}" : "initial=unavailable");
 
-            transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
-            Console.WriteLine($"set=0x{EnergyDrvProtocol.DytcPerformanceMode:X}");
-
-            if (hasInitial)
+            SetEmergencyRestore(() => RestoreDytcSet(transport, hasInitial, initial));
+            try
             {
-                transport.RestoreDytcPerformance(initial);
-                Console.WriteLine($"restored=0x{initial:X}");
+                transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
+                Console.WriteLine($"set=0x{EnergyDrvProtocol.DytcPerformanceMode:X}");
             }
-            else
+            finally
             {
-                Console.WriteLine("initial 读不到，不写任何 DYTC 回写值");
+                RestoreDytcSet(transport, hasInitial, initial);
+                ClearEmergencyRestore();
             }
 
             return 0;
         });
+
+    private static void RestoreDytcSet(EnergyDrvTransport transport, bool hasInitial, uint initial)
+    {
+        transport.WriteMaxCooling(false);
+        if (hasInitial)
+        {
+            transport.RestoreDytcPerformance(initial);
+            Console.WriteLine($"restored=0x{initial:X}");
+        }
+        else
+        {
+            Console.WriteLine("initial 读不到，不写任何 DYTC 回写值");
+        }
+    }
 
     private static int RunMaxCoolingRead()
         => Execute(() =>
@@ -261,6 +313,7 @@ internal static class CliCommands
         => Execute(() =>
         {
             var transport = new EnergyDrvTransport();
+            SetEmergencyRestore(() => transport.WriteMaxCooling(false));
             try
             {
                 transport.WriteMaxCooling(true);
@@ -274,6 +327,7 @@ internal static class CliCommands
             finally
             {
                 transport.WriteMaxCooling(false);
+                ClearEmergencyRestore();
             }
 
             return 0;
