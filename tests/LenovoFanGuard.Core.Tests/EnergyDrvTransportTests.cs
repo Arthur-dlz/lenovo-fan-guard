@@ -203,6 +203,23 @@ public sealed class EnergyDrvTransportTests
     }
 
     [Fact]
+    public void ProtocolConstants_LockDocumentedLiterals()
+    {
+        // 逐字锁 docs/HARDWARE-PROTOCOL.md §2/§3 的实测常量：现有断言多为“常量对常量”，
+        // 常量被整体改错时抓不到；这里用字面量作为独立事实源。协议变化必须同步改文档与本测试。
+        Assert.Equal(0x831020C0u, EnergyDrvProtocol.MaxCoolingWriteIoctl);
+        Assert.Equal(0x831020C4u, EnergyDrvProtocol.MaxCoolingReadIoctl);
+        Assert.Equal(0x8310213Cu, EnergyDrvProtocol.DytcIoctl);
+        Assert.Equal(14u, EnergyDrvProtocol.MaxCoolingReadParameter);
+        Assert.Equal(133u, EnergyDrvProtocol.MaxCoolingStateNormal);
+        Assert.Equal(3u, EnergyDrvProtocol.MaxCoolingStateFast);
+        Assert.Equal(0x00000000u, EnergyDrvProtocol.DytcQuery);
+        Assert.Equal(0x00000002u, EnergyDrvProtocol.DytcGet);
+        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcPerformanceMode);
+        Assert.Equal(0x8012B01u, EnergyDrvProtocol.DytcSetResult);
+    }
+
+    [Fact]
     public void MaxCoolingState_ExposesNormalFastUnknown()
     {
         // 只断言成员存在，不锁数值（数值是实现细节，协议值由 Decode 测试锁定）。
