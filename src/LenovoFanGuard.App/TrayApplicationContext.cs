@@ -977,16 +977,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void OnSessionEnding(object? sender, SessionEndingEventArgs e)
     {
-        // 关机/注销可能不在 UI 线程：先把 NORMAL 发出去，再 best-effort 收尾。
+        // SystemEvents.SessionEnding 不保证 UI 线程：这里只做线程无关的硬件兜底（NORMAL/DYTC 回写）。
+        // UI 收尾交给 UI 线程的 ApplicationExit/ExitThreadCore（Shutdown 幂等），
+        // 避免跨线程 Stop/Close/Dispose 托盘与窗口导致残留或死锁。
         Program.EmergencyRestoreNormal(this);
-        try
-        {
-            Shutdown();
-        }
-        catch
-        {
-            // 系统即将结束会话，异常不再上抛。
-        }
     }
 
     protected override void ExitThreadCore()
@@ -1055,13 +1049,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
             // 已取消。
         }
 
+        var telemetryStopped = false;
         try
         {
-            _telemetryTask.Wait(TimeSpan.FromSeconds(2));
+            telemetryStopped = _telemetryTask.Wait(TimeSpan.FromSeconds(2));
         }
         catch
         {
-            // 遥测线程异常由后台自身吞掉，这里只等收尾。
+            // 遥测线程异常由后台自身吞掉，按未停止处理。
+            telemetryStopped = false;
         }
 
         try
@@ -1119,22 +1115,27 @@ internal sealed class TrayApplicationContext : ApplicationContext
             // best-effort。
         }
 
-        try
+        // 遥测线程若 2s 内未退出，可能正卡在 LHM 原生读取；此时关 Computer 句柄
+        // 会与后台线程竞态（ObjectDisposedException/原生崩溃），交给进程退出回收。
+        if (telemetryStopped)
         {
-            _lhm.Dispose();
-        }
-        catch
-        {
-            // best-effort。
-        }
+            try
+            {
+                _lhm.Dispose();
+            }
+            catch
+            {
+                // best-effort。
+            }
 
-        try
-        {
-            _telemetryCts.Dispose();
-        }
-        catch
-        {
-            // best-effort。
+            try
+            {
+                _telemetryCts.Dispose();
+            }
+            catch
+            {
+                // best-effort。
+            }
         }
 
         try
