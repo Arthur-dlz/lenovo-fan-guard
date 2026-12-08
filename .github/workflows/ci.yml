@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    # 施工分支固定 workflow/v1.0-auto；其他分支走 PR，避免无关分支 push 消耗 Actions。
     branches: [ main, workflow/v1.0-auto ]
     tags: [ 'v*' ]
   pull_request:
@@ -17,26 +18,57 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Restore
+        run: dotnet restore LenovoFanGuard.sln
       - name: Build
-        run: dotnet build LenovoFanGuard.sln -c Release
+        run: dotnet build LenovoFanGuard.sln -c Release --no-restore
       - name: Test
+        # 只以退出码判定；不加 logger，避免日志文案本地化差异。
         run: dotnet test LenovoFanGuard.sln -c Release --no-build
 
   publish:
+    # 只有 v* tag 才发布单文件 exe；push/PR 只跑构建与测试。
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build-test
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
       - name: Publish single-file win-x64
+        # LibreHardwareMonitorLib 带 win-x64 原生库：必须 IncludeNativeLibrariesForSelfExtract，
+        # 且 PublishTrimmed=false（LHM 反射/COM 不能被裁剪）；去掉 pdb 保证单文件断言稳定。
         run: >
           dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj
           -c Release -r win-x64 --self-contained true
-          -p:PublishSingleFile=true -o out/win-x64
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:PublishTrimmed=false
+          -p:DebugType=None
+          -p:DebugSymbols=false
+          -o out/win-x64
+      - name: Assert single exe
+        shell: pwsh
+        run: |
+          $exes = @(Get-ChildItem out/win-x64 -Filter *.exe -File)
+          if ($exes.Count -ne 1) {
+            Get-ChildItem out/win-x64 | Format-Table Name, Length | Out-String | Write-Host
+            throw "期望恰好一个 exe，实际 $($exes.Count) 个"
+          }
+          $expected = Join-Path (Resolve-Path out/win-x64) 'LenovoFanGuard.App.exe'
+          if (-not (Test-Path $expected)) {
+            throw "单文件产物名不是 LenovoFanGuard.App.exe"
+          }
+          Write-Host "publish ok: $expected ($($exes[0].Length) bytes)"
       - uses: actions/upload-artifact@v4
         with:
           name: LenovoFanGuard-win-x64
-          path: out/win-x64/
+          path: out/win-x64/LenovoFanGuard.App.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/win-x64/LenovoFanGuard.App.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true
