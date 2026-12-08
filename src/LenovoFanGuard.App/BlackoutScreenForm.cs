@@ -24,13 +24,12 @@ internal sealed class BlackoutScreenForm : Form
         Cursor = Cursors.Default;
 
         KeyDown += (_, _) => Close();
-        MouseMove += (_, _) =>
-        {
-            if (DateTime.UtcNow - _armedAt > MouseArmDelay)
-            {
-                Close();
-            }
-        };
+        MouseMove += (_, _) => CloseIfArmed();
+        // 他窗抢前台后 KeyDown 收不到、原地点击只有 MouseDown/Up 没有 MouseMove：
+        // 这两类场景也必须能退出，否则用户会被锁死在全黑屏。
+        MouseDown += (_, _) => CloseIfArmed();
+        MouseWheel += (_, _) => CloseIfArmed();
+        Deactivate += (_, _) => CloseIfArmed();
     }
 
     protected override void OnShown(EventArgs e)
@@ -38,5 +37,13 @@ internal sealed class BlackoutScreenForm : Form
         base.OnShown(e);
         Activate();
         BringToFront();
+    }
+
+    private void CloseIfArmed()
+    {
+        if (DateTime.UtcNow - _armedAt > MouseArmDelay)
+        {
+            Close();
+        }
     }
 }

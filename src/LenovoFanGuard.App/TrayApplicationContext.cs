@@ -35,6 +35,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private ToolStripMenuItem _normalItem = null!;
     private ToolStripMenuItem _sleepGuardItem = null!;
     private ToolStripMenuItem _startupTaskItem = null!;
+    private bool? _startupTaskRegistered;
+    private bool _startupTaskBusy;
+    private bool _startupTaskQueryInFlight;
     private ToolStripMenuItem _timeoutMenu = null!;
     private ToolStripMenuItem _timeout2hItem = null!;
     private ToolStripMenuItem _timeout3hItem = null!;
@@ -244,7 +247,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
             exitItem,
         });
 
-        _menu.Opening += (_, _) => RefreshStartupTaskState();
+        _menu.Opening += (_, _) =>
+        {
+            // 先用上次已知状态，再后台查一次回填；schtasks 最坏 10s 超时不能卡 UI。
+            if (_startupTaskRegistered is { } registered)
+            {
+                _startupTaskItem.Checked = registered;
+            }
+
+            _ = RefreshStartupTaskStateAsync();
+        };
 
         _currentIcon = CreateTemperatureIcon(null);
         _notifyIcon = new NotifyIcon
@@ -618,7 +630,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
         }
 
-        var form = new BlackoutScreenForm();
+        BlackoutScreenForm form;
+        try
+        {
+            form = new BlackoutScreenForm();
+        }
+        catch (Exception ex)
+        {
+            // 构造失败（Bounds/VirtualScreen/GDI）时临时护盾已开，必须在这里释放。
+            try
+            {
+                if (temporarySleepGuard)
+                {
+                    _sleepGuard.Disable();
+                }
+            }
+            catch
+            {
+                // 清理失败不掩盖主错误。
+            }
+
+            ShowBalloon("纯黑护屏启动失败", ex.Message, ToolTipIcon.Error);
+            return;
+        }
+
         // 先登记与订阅、再 Show：Show/OnShown 会泵消息，窗体可能在 Show 期间就关闭，
         // 若 FormClosed 在订阅前触发，临时 ES_DISPLAY_REQUIRED 护盾会泄漏。
         _blackout = form;
@@ -670,21 +705,36 @@ internal sealed class TrayApplicationContext : ApplicationContext
         UpdateMenuState();
     }
 
-    /// <summary>菜单打开时同步计划任务真实状态，避免勾选与本机任务分叉。</summary>
-    private void RefreshStartupTaskState()
+    /// <summary>
+    /// 菜单打开时在后台查任务状态并回填，绝不在 UI 线程同步等 schtasks（最坏 10s 超时）。
+    /// 与 Toggle 在飞时跳过，避免用切换前的旧值覆盖 Checked。
+    /// </summary>
+    private async Task RefreshStartupTaskStateAsync()
     {
-        if (_shutDown)
+        if (_shutDown || _startupTaskBusy || _startupTaskQueryInFlight)
         {
             return;
         }
 
+        _startupTaskQueryInFlight = true;
         try
         {
-            _startupTaskItem.Checked = StartupTaskHelper.IsRegistered();
+            var registered = await Task.Run(StartupTaskHelper.IsRegistered);
+            if (_shutDown || _startupTaskBusy)
+            {
+                return;
+            }
+
+            _startupTaskRegistered = registered;
+            _startupTaskItem.Checked = registered;
         }
         catch
         {
-            _startupTaskItem.Checked = false;
+            // 查询失败保持已有勾选状态。
+        }
+        finally
+        {
+            _startupTaskQueryInFlight = false;
         }
     }
 
@@ -695,6 +745,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
+        _startupTaskBusy = true;
         _startupTaskItem.Enabled = false;
         try
         {
@@ -704,6 +755,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 return;
             }
 
+            _startupTaskRegistered = result.Registered;
             _startupTaskItem.Checked = result.Registered;
             ShowBalloon(
                 result.Success ? "开机静默自启" : "开机静默自启设置失败",
@@ -719,6 +771,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         finally
         {
+            _startupTaskBusy = false;
             if (!_shutDown)
             {
                 _startupTaskItem.Enabled = true;
