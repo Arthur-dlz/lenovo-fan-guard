@@ -382,11 +382,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         switch (transition)
         {
             case 1:
-                FallBackFromTelemetryFailure();
-                ShowBalloon(
-                    "传感器连续读取失败",
-                    "已回落安全策略（DYTC 性能档），请检查管理员权限或 LibreHardwareMonitor 可用性。",
-                    ToolTipIcon.Warning);
+                ShowBalloon("传感器连续读取失败", FallBackFromTelemetryFailure(), ToolTipIcon.Warning);
                 break;
 
             case 2:
@@ -395,13 +391,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void FallBackFromTelemetryFailure()
+    /// <summary>连续失败兜底；返回如实描述本次是否真的改了档位的提示文案。</summary>
+    private string FallBackFromTelemetryFailure()
     {
         var shouldFallBack = _config.Mode == ThermalMode.ForceMax ||
                              (_config.Mode == ThermalMode.Auto && _controller.CurrentLevel == FanLevel.MaxCooling);
         if (!shouldFallBack)
         {
-            return;
+            return _config.Mode == ThermalMode.Normal
+                ? "当前为 Normal 模式，档位保持 EC 自主，未做切换；请检查管理员权限或 LibreHardwareMonitor 可用性。"
+                : "自动温控当前已在 DYTC 性能档，未触发切换；请检查管理员权限或 LibreHardwareMonitor 可用性。";
         }
 
         _config.Mode = ThermalMode.Auto;
@@ -426,6 +425,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         TrySave();
         UpdateMenuState();
+        return "已回落安全策略（DYTC 性能档），请检查管理员权限或 LibreHardwareMonitor 可用性。";
     }
 
     private async Task TelemetryLoopAsync()
@@ -505,28 +505,33 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return true;
     }
 
-    private void ApplyModeLevel(ThermalMode mode)
+    private void ApplyModeLevel(ThermalMode mode) => ApplyModeLevel(_controller, mode);
+
+    private static void ApplyModeLevel(EnergyDrvFanController controller, ThermalMode mode)
     {
         switch (mode)
         {
             case ThermalMode.ForceMax:
-                _controller.SetLevel(FanLevel.MaxCooling);
+                controller.SetLevel(FanLevel.MaxCooling);
                 break;
             case ThermalMode.Normal:
-                _controller.SetLevel(FanLevel.EcAuto);
+                controller.SetLevel(FanLevel.EcAuto);
                 break;
             default:
-                _controller.SetLevel(FanLevel.DytcPerformance);
+                controller.SetLevel(FanLevel.DytcPerformance);
                 break;
         }
     }
 
     private void SetForceMaxTimeout(TimeSpan timeout)
     {
+        // 先建好新控制器并在局部变量上切档，全部成功后才替换字段；
+        // 中途失败则旧控制器（含当前档位与续保）原样保留，不出现“控制器已换、配置未换”的撕裂。
+        EnergyDrvFanController newController;
         try
         {
-            _controller = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: timeout);
-            ApplyModeLevel(_config.Mode);
+            newController = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: timeout);
+            ApplyModeLevel(newController, _config.Mode);
         }
         catch (Exception ex)
         {
@@ -534,6 +539,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
+        _controller = newController;
         _config.ForceMaxTimeout = timeout;
         _timeoutNotified = false;
         _policy.Reset();
@@ -1059,13 +1065,26 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 Dock = DockStyle.Fill,
                 Font = new Font("Consolas", 10f),
                 Padding = new Padding(16),
-                Text = textProvider(),
+                Text = ReadTextSafely(textProvider),
             };
             Controls.Add(_label);
 
             _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            _refreshTimer.Tick += (_, _) => _label.Text = textProvider();
+            _refreshTimer.Tick += (_, _) => _label.Text = ReadTextSafely(textProvider);
             _refreshTimer.Start();
+        }
+
+        /// <summary>刷新失败时保持上一帧，绝不把瞬时渲染异常放大成全局异常退出。</summary>
+        private string ReadTextSafely(Func<string> textProvider)
+        {
+            try
+            {
+                return textProvider();
+            }
+            catch (Exception ex)
+            {
+                return $"遥测刷新失败（保持上一帧）：{ex.Message}";
+            }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
