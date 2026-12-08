@@ -1,7 +1,7 @@
 using LenovoFanGuard.Core.Hardware;
 using Xunit;
 
-namespace LenovoFanGuard.Core.Tests;
+namespace LenovoFanGuard.Core.Tests.Hardware;
 
 /// <summary>
 /// EnergyDrvFanController 契约：初始 DYTC 档捕获、三级切换、8.95s 强冷续保、

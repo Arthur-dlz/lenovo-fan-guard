@@ -2,7 +2,7 @@ using System.ComponentModel;
 using LenovoFanGuard.Core.Hardware;
 using Xunit;
 
-namespace LenovoFanGuard.Core.Tests;
+namespace LenovoFanGuard.Core.Tests.Hardware;
 
 /// <summary>
 /// EnergyDrvTransport 协议契约：双强冷 IOCTL 与 DYTC Query/GET/SET 的 ioctl、输入、
