@@ -69,7 +69,7 @@ public sealed class LibreHardwareTelemetryProviderTests
     }
 
     [Fact]
-    public void TryRead_WithoutCoreMaxSensor_UsesMaxOfCpuCoreN_ExcludingDistance()
+    public void TryRead_WithoutCoreMaxSensor_UsesMaxOfCpuCoreN_ExcludingDistanceAndAverage()
     {
         var probe = new FakeLibreHardwareProbe
         {
@@ -78,7 +78,10 @@ public sealed class LibreHardwareTelemetryProviderTests
                 Temperature("CPU Package", 71.5),
                 Temperature("CPU Core #1", 70.0),
                 Temperature("CPU Core #2", 68.0),
-                Temperature("Distance to TjMax", 30.0),
+                // 真实 LHM 命名形如「CPU Core #1 Distance to TjMax」，值 90 大于 70，
+                // 若排除逻辑被删，perCoreMax 会取到 90 而使断言失败。
+                Temperature("CPU Core #1 Distance to TjMax", 90.0),
+                Temperature("CPU Core #1 Average", 88.0),
             },
         };
         var provider = new LibreHardwareTelemetryProvider(probe);
@@ -102,6 +105,28 @@ public sealed class LibreHardwareTelemetryProviderTests
 
         Assert.True(provider.TryRead(out var snapshot));
         Assert.True(snapshot.IsThermalThrottling);
+    }
+
+    [Theory]
+    [InlineData("Tctl", 70.0)]
+    [InlineData("GPU Core", 30.0)]
+    public void TryRead_WithOnlyUnmappedSensors_ReturnsFalseWithNullSnapshot(string name, double value)
+    {
+        // 探针有读数但四项都映射不上（换机型/换 LHM 版本导致的名称变化），
+        // 必须返回 false 而不是交出全 null 的有效快照，否则 Fallback 降级链路静默失效。
+        var probe = new FakeLibreHardwareProbe
+        {
+            Readings = new[]
+            {
+                Temperature(name, value),
+                Load("GPU Total", value),
+                Power("GPU Power", value),
+            },
+        };
+        var provider = new LibreHardwareTelemetryProvider(probe);
+
+        Assert.False(provider.TryRead(out var snapshot));
+        Assert.Null(snapshot);
     }
 
     [Fact]
