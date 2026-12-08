@@ -132,4 +132,83 @@ public sealed class AutoThermalPolicyTests
         Assert.Null(policy.Evaluate(Hot(), FanLevel.DytcPerformance, -1.0));
         Assert.Null(policy.Evaluate(Hot(), FanLevel.DytcPerformance, 2.9));
     }
+
+    [Theory]
+    [InlineData(70.0, 95.0)]
+    [InlineData(80.0, 60.0)]
+    [InlineData(null, 90.0)]
+    public void Evaluate_EffectiveTemperature_UsesMaxOfPackageAndMaxCore(double? package, double? maxCore)
+    {
+        // 有效温度取 Package/MaxCore 最大值；退化成只看 package 时前两例会漏判，
+        // maxCore 单路为 null 组合时第三例会直接失效。
+        var policy = NewPolicy();
+
+        Assert.Equal(
+            FanLevel.MaxCooling,
+            policy.Evaluate(Snapshot(package: package, maxCore: maxCore), FanLevel.DytcPerformance, 3.0));
+    }
+
+    [Fact]
+    public void Evaluate_TemperatureExactlyAtHighThreshold_TriggersMax()
+    {
+        var policy = NewPolicy();
+
+        Assert.Equal(FanLevel.MaxCooling, policy.Evaluate(Snapshot(package: 75.0), FanLevel.DytcPerformance, 3.0));
+    }
+
+    [Fact]
+    public void Evaluate_TemperatureExactlyAtLowThreshold_FromMax_TriggersDytc()
+    {
+        var policy = NewPolicy();
+
+        Assert.Equal(FanLevel.DytcPerformance, policy.Evaluate(Snapshot(package: 60.0), FanLevel.MaxCooling, 5.0));
+    }
+
+    [Fact]
+    public void Evaluate_JustBelowHighThreshold_FromDytc_DoesNotTrigger()
+    {
+        var policy = NewPolicy();
+
+        Assert.Null(policy.Evaluate(Snapshot(package: 74.9), FanLevel.DytcPerformance, 10.0));
+    }
+
+    [Fact]
+    public void Evaluate_JustAboveLowThreshold_FromMax_DoesNotTrigger()
+    {
+        var policy = NewPolicy();
+
+        Assert.Null(policy.Evaluate(Snapshot(package: 60.1), FanLevel.MaxCooling, 10.0));
+    }
+
+    [Fact]
+    public void Evaluate_CpuUsageExactlyAtThreshold_WithoutTemperature_TriggersMax()
+    {
+        var policy = NewPolicy();
+
+        Assert.Equal(FanLevel.MaxCooling, policy.Evaluate(Snapshot(usage: 85.0), FanLevel.DytcPerformance, 3.0));
+    }
+
+    [Fact]
+    public void Evaluate_CpuUsageJustBelowThreshold_WithoutTemperature_DoesNotTrigger()
+    {
+        var policy = NewPolicy();
+
+        Assert.Null(policy.Evaluate(Snapshot(usage: 84.9), FanLevel.DytcPerformance, 10.0));
+    }
+
+    [Fact]
+    public void Evaluate_CustomThresholdAndHighDwell_AreHonored()
+    {
+        var policy = new AutoThermalPolicy(new ThermalPolicyConfig
+        {
+            HighThresholdCelsius = 78,
+            HighDwellSeconds = 1,
+        });
+
+        // 77.9 低于自定义高温阈值：即便持续 2s 也不能触发（硬编码 75 会在此处提前切强冷）。
+        Assert.Null(policy.Evaluate(Snapshot(package: 77.9), FanLevel.DytcPerformance, 2.0));
+
+        // 78.0 且迟滞只有 1s：硬编码 3s 或误读 LowDwellSeconds(5s) 都会错过。
+        Assert.Equal(FanLevel.MaxCooling, policy.Evaluate(Snapshot(package: 78.0), FanLevel.DytcPerformance, 1.0));
+    }
 }
