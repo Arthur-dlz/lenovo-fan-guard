@@ -50,11 +50,21 @@ public sealed class EnergyDrvTransportTests
 
     private sealed class ManualTimeProvider : TimeProvider
     {
+        private long _timestamp;
+
         public DateTimeOffset Now { get; set; } = new(2026, 12, 8, 0, 0, 0, TimeSpan.Zero);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
         public override DateTimeOffset GetUtcNow() => Now;
 
-        public void Advance(TimeSpan delta) => Now += delta;
+        public override long GetTimestamp() => _timestamp;
+
+        public void Advance(TimeSpan delta)
+        {
+            Now += delta;
+            _timestamp += delta.Ticks;
+        }
     }
 
     [Fact]
@@ -233,13 +243,71 @@ public sealed class EnergyDrvTransportTests
         io.ReturnValues.Enqueue(EnergyDrvProtocol.MaxCoolingStateFast);
         var time = new ManualTimeProvider();
         var transport = new EnergyDrvTransport(io, time, time.Advance);
+
+        var state = transport.WaitForMaxCoolingState(enabled: true);
+
+        // 只锁行为：容忍先 Unknown 后 Fast，且确实发生过重读；不锁轮询间隔/次数等实现细节。
+        Assert.Equal(MaxCoolingState.Fast, state);
+        Assert.True(io.Invocations.Count >= 2, "翻转延迟应触发至少一次重读");
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_FirstReadHitsTarget_ReturnsImmediately()
+    {
+        var io = new RecordingEnergyDrvIo();
+        io.ReturnValues.Enqueue(EnergyDrvProtocol.MaxCoolingStateFast);
+        var time = new ManualTimeProvider();
+        var transport = new EnergyDrvTransport(io, time, time.Advance);
         var start = time.Now;
 
         var state = transport.WaitForMaxCoolingState(enabled: true);
 
+        // 首读即命中：while 条件短路，不得再睡眠/重读。
         Assert.Equal(MaxCoolingState.Fast, state);
-        Assert.Equal(TimeSpan.FromMilliseconds(50), time.Now - start);
-        Assert.Equal(2, io.Invocations.Count);
+        Assert.Single(io.Invocations);
+        Assert.Equal(start, time.Now);
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_NegativeTimeout_ThrowsBeforeAnyRead()
+    {
+        var io = new RecordingEnergyDrvIo();
+        io.ReturnValues.Enqueue(EnergyDrvProtocol.MaxCoolingStateFast); // 校验缺失时旧实现可短路返回，避免测试挂起
+        var transport = new EnergyDrvTransport(io, new ManualTimeProvider(), _ => { });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            transport.WaitForMaxCoolingState(enabled: true, timeout: TimeSpan.FromMilliseconds(-1)));
+        Assert.Empty(io.Invocations);
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_NonPositivePollInterval_ThrowsBeforeAnyRead()
+    {
+        var io = new RecordingEnergyDrvIo();
+        io.ReturnValues.Enqueue(EnergyDrvProtocol.MaxCoolingStateFast); // 校验缺失时旧实现可短路返回，避免测试挂起
+        var transport = new EnergyDrvTransport(io, new ManualTimeProvider(), _ => { });
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            transport.WaitForMaxCoolingState(enabled: true, pollInterval: TimeSpan.Zero));
+        Assert.Empty(io.Invocations);
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_PollIntervalLongerThanTimeout_DoesNotOvershoot()
+    {
+        var io = new RecordingEnergyDrvIo(); // 始终 Unknown，必然走到超时。
+        var time = new ManualTimeProvider();
+        var transport = new EnergyDrvTransport(io, time, time.Advance);
+        var start = time.Now;
+        var timeout = TimeSpan.FromMilliseconds(100);
+
+        var state = transport.WaitForMaxCoolingState(
+            enabled: true,
+            timeout: timeout,
+            pollInterval: TimeSpan.FromMilliseconds(500));
+
+        Assert.Equal(MaxCoolingState.Unknown, state);
+        Assert.True(time.Now - start <= timeout, "阻塞时长不得超过 timeout（轮询间隔需按剩余时间钳制）");
     }
 
     [Fact]

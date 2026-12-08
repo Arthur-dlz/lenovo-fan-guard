@@ -47,6 +47,9 @@ public sealed class EnergyDrvTransport : IEnergyDrvTransport
     /// 阻塞式诊断/CLI 辅助：写强冷后轮询 0x831020C4，直到解码为期望状态
     /// （<paramref name="enabled"/> 为 true 期望 Fast，false 期望 Normal）或超时，
     /// 返回最后一次解码结果。默认 200ms 超时、50ms 轮询（实测 EC 翻转约 100–200ms）。
+    /// 参数约束：<paramref name="timeout"/> 不得为负，<paramref name="pollInterval"/> 必须大于零
+    /// （校验先于任何 IOCTL 读）；实际睡眠按剩余时间钳制，阻塞时长不超过 timeout。
+    /// 超时判定用 <see cref="TimeProvider.GetTimestamp"/> 单调钟，不受系统墙钟回拨影响。
     /// 控制器控制路径不调用本方法，禁止在 UI 线程调用；翻转更慢的机型可传更长 timeout。
     /// </summary>
     public MaxCoolingState WaitForMaxCoolingState(
@@ -54,15 +57,31 @@ public sealed class EnergyDrvTransport : IEnergyDrvTransport
         TimeSpan? timeout = null,
         TimeSpan? pollInterval = null)
     {
+        if (timeout is { } explicitTimeout && explicitTimeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "超时不得为负值。");
+        }
+
+        if (pollInterval is { } explicitInterval && explicitInterval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pollInterval), pollInterval, "轮询间隔必须大于零。");
+        }
+
         var waitFor = enabled ? MaxCoolingState.Fast : MaxCoolingState.Normal;
         var limit = timeout ?? TimeSpan.FromMilliseconds(200);
         var interval = pollInterval ?? TimeSpan.FromMilliseconds(50);
-        var start = _time.GetUtcNow();
+        var start = _time.GetTimestamp();
 
         var state = ReadMaxCoolingStateDecoded();
-        while (state != waitFor && _time.GetUtcNow() - start < limit)
+        while (state != waitFor)
         {
-            _sleep(interval);
+            var remaining = limit - _time.GetElapsedTime(start);
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+
+            _sleep(interval < remaining ? interval : remaining);
             state = ReadMaxCoolingStateDecoded();
         }
 
