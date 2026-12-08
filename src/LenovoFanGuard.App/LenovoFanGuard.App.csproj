@@ -4,6 +4,10 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>LenovoFanGuard.App</RootNamespace>
+    <!-- SDK 不会自动把 app.manifest 当应用清单嵌入，必须显式指定。 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 高 DPI 走 WinForms SDK 推荐配置，避免清单 dpiAware 触发 WFO0003。 -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\LenovoFanGuard.Core\LenovoFanGuard.Core.csproj" />
