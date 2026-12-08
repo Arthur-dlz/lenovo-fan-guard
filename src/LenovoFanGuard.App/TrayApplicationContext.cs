@@ -34,6 +34,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private ToolStripMenuItem _forceMaxItem = null!;
     private ToolStripMenuItem _normalItem = null!;
     private ToolStripMenuItem _sleepGuardItem = null!;
+    private ToolStripMenuItem _startupTaskItem = null!;
     private ToolStripMenuItem _timeoutMenu = null!;
     private ToolStripMenuItem _timeout2hItem = null!;
     private ToolStripMenuItem _timeout3hItem = null!;
@@ -60,7 +61,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private int _iconTemperature = int.MinValue;
     private int _iconBucket = -1;
     private DashboardForm? _dashboard;
-    private BlackoutForm? _blackout;
+    private BlackoutScreenForm? _blackout;
     private bool _blackoutTemporarySleepGuard;
     private (string Title, string Text)? _startupNotice;
 
@@ -209,6 +210,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _sleepGuardItem = new ToolStripMenuItem("后台挂机护航", null, (_, _) => ToggleSleepGuard());
         var blackoutItem = new ToolStripMenuItem("纯黑护屏", null, (_, _) => ShowBlackout());
         var dashboardItem = new ToolStripMenuItem("仪表盘", null, (_, _) => ShowDashboard());
+        _startupTaskItem = new ToolStripMenuItem(
+            "开机静默自启（管理员）",
+            null,
+            (_, _) => _ = ToggleStartupTaskAsync());
 
         _timeoutMenu = new ToolStripMenuItem("强冷安全超时");
         _timeout2hItem = CreateTimeoutItem("2 小时", TimeSpan.FromHours(2));
@@ -233,10 +238,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _sleepGuardItem,
             blackoutItem,
             dashboardItem,
+            _startupTaskItem,
             _timeoutMenu,
             new ToolStripSeparator(),
             exitItem,
         });
+
+        _menu.Opening += (_, _) => RefreshStartupTaskState();
 
         _currentIcon = CreateTemperatureIcon(null);
         _notifyIcon = new NotifyIcon
@@ -555,6 +563,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ToggleSleepGuard()
     {
+        if (_blackout is { IsDisposed: false })
+        {
+            // 护屏期间必须保持 ES_DISPLAY_REQUIRED，否则纯黑屏会触发 S0 降速。
+            ShowBalloon("护屏进行中", "纯黑护屏期间不能关闭挂机护航，请先按键/移动鼠标退出护屏。", ToolTipIcon.Info);
+            return;
+        }
+
         try
         {
             if (_sleepGuard.IsActive)
@@ -588,8 +603,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        _blackoutTemporarySleepGuard = !_sleepGuard.IsActive;
-        if (_blackoutTemporarySleepGuard)
+        // 安全优先：护屏必须带 ES_DISPLAY_REQUIRED 护盾；护航起不来就不进入纯黑屏。
+        var temporarySleepGuard = !_sleepGuard.IsActive;
+        if (temporarySleepGuard)
         {
             try
             {
@@ -597,13 +613,37 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
             catch (Exception ex)
             {
-                _blackoutTemporarySleepGuard = false;
-                ShowBalloon("护屏护航开启失败", ex.Message, ToolTipIcon.Warning);
+                ShowBalloon("纯黑护屏未启动", $"挂机护航开启失败，为避免 S0 降速已取消护屏：{ex.Message}", ToolTipIcon.Error);
+                return;
             }
         }
 
-        var form = new BlackoutForm();
+        var form = new BlackoutScreenForm();
+        try
+        {
+            form.Show();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (temporarySleepGuard)
+                {
+                    _sleepGuard.Disable();
+                }
+            }
+            catch
+            {
+                // 清理失败不掩盖主错误。
+            }
+
+            form.Dispose();
+            ShowBalloon("纯黑护屏启动失败", ex.Message, ToolTipIcon.Error);
+            return;
+        }
+
         _blackout = form;
+        _blackoutTemporarySleepGuard = temporarySleepGuard;
         form.FormClosed += (_, _) =>
         {
             _blackout = null;
@@ -616,11 +656,69 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 }
                 catch
                 {
-                    // 护屏关闭失败不影响托盘。
+                    // 护屏关闭时的释放失败不影响托盘。
                 }
             }
+
+            UpdateMenuState();
         };
-        form.Show();
+        UpdateMenuState();
+    }
+
+    /// <summary>菜单打开时同步计划任务真实状态，避免勾选与本机任务分叉。</summary>
+    private void RefreshStartupTaskState()
+    {
+        if (_shutDown)
+        {
+            return;
+        }
+
+        try
+        {
+            _startupTaskItem.Checked = StartupTaskHelper.IsRegistered();
+        }
+        catch
+        {
+            _startupTaskItem.Checked = false;
+        }
+    }
+
+    private async Task ToggleStartupTaskAsync()
+    {
+        if (_shutDown)
+        {
+            return;
+        }
+
+        _startupTaskItem.Enabled = false;
+        try
+        {
+            var result = await Task.Run(StartupTaskHelper.Toggle);
+            if (_shutDown)
+            {
+                return;
+            }
+
+            _startupTaskItem.Checked = result.Registered;
+            ShowBalloon(
+                result.Success ? "开机静默自启" : "开机静默自启设置失败",
+                result.Message,
+                result.Success ? ToolTipIcon.Info : ToolTipIcon.Error);
+        }
+        catch (Exception ex)
+        {
+            if (!_shutDown)
+            {
+                ShowBalloon("开机静默自启设置失败", ex.Message, ToolTipIcon.Error);
+            }
+        }
+        finally
+        {
+            if (!_shutDown)
+            {
+                _startupTaskItem.Enabled = true;
+            }
+        }
     }
 
     private void ShowDashboard()
@@ -715,6 +813,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _forceMaxItem.Checked = mode == ThermalMode.ForceMax;
         _normalItem.Checked = mode == ThermalMode.Normal;
         _sleepGuardItem.Checked = _sleepGuard.IsActive;
+        // 护屏期间禁用护航开关，避免用户中途把 ES_DISPLAY_REQUIRED 关掉。
+        _sleepGuardItem.Enabled = _blackout is not { IsDisposed: false };
         _timeout2hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(2);
         _timeout3hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(3);
         _timeout4hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(4);
@@ -1045,34 +1145,5 @@ internal sealed class TrayApplicationContext : ApplicationContext
         public void SetDytcPerformance(uint mode) => _inner.SetDytcPerformance(mode);
 
         public void RestoreDytcPerformance(uint initialMode) => _inner.RestoreDytcPerformance(initialMode);
-    }
-
-    /// <summary>
-    /// 纯黑护屏：覆盖全部虚拟屏，任意键或鼠标移动关闭。
-    /// 打开后 300ms 内忽略鼠标移动，避免菜单点击的余波直接把护屏关掉。
-    /// </summary>
-    private sealed class BlackoutForm : Form
-    {
-        private readonly DateTime _armedAt = DateTime.UtcNow;
-
-        public BlackoutForm()
-        {
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            Bounds = SystemInformation.VirtualScreen;
-            BackColor = Color.Black;
-            TopMost = true;
-            ShowInTaskbar = false;
-            KeyPreview = true;
-
-            KeyDown += (_, _) => Close();
-            MouseMove += (_, _) =>
-            {
-                if ((DateTime.UtcNow - _armedAt).TotalMilliseconds > 300)
-                {
-                    Close();
-                }
-            };
-        }
     }
 }
