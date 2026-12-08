@@ -159,4 +159,60 @@ public sealed class SleepGuardTests
         Assert.Null(exception);
         Assert.Empty(api.Calls);
     }
+
+    [Fact]
+    public void Enable_FromDifferentThread_ThrowsInvalidOperationException()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+
+        var exception = CaptureOnOtherThread(() => guard.Enable());
+
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.True(guard.IsActive);
+        Assert.Single(api.Calls);
+    }
+
+    [Fact]
+    public void Disable_FromDifferentThread_ThrowsInvalidOperationException_AndKeepsActive()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+
+        var exception = CaptureOnOtherThread(() => guard.Disable());
+
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.True(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake }, api.Calls);
+    }
+
+    [Fact]
+    public void Dispose_FromDifferentThread_ThrowsInvalidOperationException_AndKeepsActive()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+
+        var exception = CaptureOnOtherThread(() => guard.Dispose());
+
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.True(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake }, api.Calls);
+    }
+
+    /// <summary>
+    /// 在确定性的新托管线程上执行 action 并捕获异常。
+    /// 注意：xUnit 2.9 下 Task.Run 委托实测可能复用当前托管线程（test=7/worker=7），
+    /// 不能用它模拟跨线程。
+    /// </summary>
+    private static Exception? CaptureOnOtherThread(Action action)
+    {
+        Exception? captured = null;
+        var thread = new Thread(() => captured = Record.Exception(action));
+        thread.Start();
+        thread.Join();
+        return captured;
+    }
 }
