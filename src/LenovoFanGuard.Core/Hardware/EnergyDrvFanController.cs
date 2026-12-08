@@ -53,6 +53,24 @@ public sealed class EnergyDrvFanController : IFanController
     /// <summary>强冷安全超时（默认 3h，允许 2–4h）。</summary>
     public TimeSpan MaxCoolingSafetyTimeout { get; }
 
+    /// <summary>
+    /// 强冷剩余安全时限：非强冷返回 null；强冷时返回距 deadline 的时长，已到期返回
+    /// <see cref="TimeSpan.Zero"/>。只读属性，不调用 Tick、不写设备，供仪表盘显示倒计时。
+    /// </summary>
+    public TimeSpan? RemainingMaxCoolingTime
+    {
+        get
+        {
+            if (CurrentLevel != FanLevel.MaxCooling)
+            {
+                return null;
+            }
+
+            var remaining = _maxCoolingDeadline - _time.GetUtcNow();
+            return remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining;
+        }
+    }
+
     /// <inheritdoc />
     public void SetLevel(FanLevel level)
     {

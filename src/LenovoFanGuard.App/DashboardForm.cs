@@ -1,0 +1,356 @@
+using LenovoFanGuard.Core.Control;
+using LenovoFanGuard.Core.Hardware;
+using LenovoFanGuard.Core.Telemetry;
+
+namespace LenovoFanGuard.App;
+
+/// <summary>仪表盘一帧数据：遥测快照 + 模式/档位/强冷剩余 + 配置与降级状态。</summary>
+internal sealed record DashboardData(
+    TelemetrySnapshot? Snapshot,
+    ThermalMode Mode,
+    FanLevel Level,
+    TimeSpan? RemainingMaxCooling,
+    TimeSpan ForceMaxTimeout,
+    bool TelemetryFailing,
+    bool TimeoutNotified);
+
+/// <summary>
+/// 仪表盘：左侧实时数据（封装温度/最高核心/功耗/占用/降频/档位/强冷剩余/来源），
+/// 右侧阈值设置（高温/低温/迟滞/CPU 占用阈值）。数据只读托盘快照，绝不直接读硬件；
+/// 阈值改动写共享 <see cref="ThermalPolicyConfig"/> 后由托盘回调 Sanitize+Save，
+/// 再从配置回填控件，保证界面显示与实际生效值一致。
+/// </summary>
+internal sealed class DashboardForm : Form
+{
+    private readonly Func<DashboardData> _dataProvider;
+    private readonly ThermalPolicyConfig _config;
+    private readonly Func<bool> _applyConfig;
+    private readonly System.Windows.Forms.Timer _refreshTimer;
+    private readonly Dictionary<string, Label> _valueLabels = new();
+    private NumericUpDown _highTemperature = null!;
+    private NumericUpDown _lowTemperature = null!;
+    private NumericUpDown _highDwell = null!;
+    private NumericUpDown _lowDwell = null!;
+    private NumericUpDown _cpuThreshold = null!;
+    private Label _saveStatus = null!;
+
+    private bool _syncing;
+
+    public DashboardForm(
+        Func<DashboardData> dataProvider,
+        ThermalPolicyConfig config,
+        Func<bool> applyConfig)
+    {
+        ArgumentNullException.ThrowIfNull(dataProvider);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(applyConfig);
+
+        _dataProvider = dataProvider;
+        _config = config;
+        _applyConfig = applyConfig;
+
+        Text = "LenovoFanGuard 仪表盘";
+        StartPosition = FormStartPosition.CenterScreen;
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ClientSize = new Size(600, 560);
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(12),
+        };
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 60f));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 40f));
+
+        root.Controls.Add(BuildDataPanel(), 0, 0);
+        root.Controls.Add(BuildSettingsPanel(), 0, 1);
+        Controls.Add(root);
+
+        SyncFromConfig();
+        RefreshData();
+
+        _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+        _refreshTimer.Tick += (_, _) => RefreshData();
+        _refreshTimer.Start();
+    }
+
+    private Control BuildDataPanel()
+    {
+        var group = new GroupBox { Text = "实时数据", Dock = DockStyle.Fill };
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            Padding = new Padding(10),
+            AutoScroll = true,
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+
+        AddDataRow(grid, "封装温度", "package");
+        AddDataRow(grid, "最高核心温度", "coreMax");
+        AddDataRow(grid, "封装功耗", "power");
+        AddDataRow(grid, "CPU 占用", "usage");
+        AddDataRow(grid, "降频标志", "throttling");
+        AddDataRow(grid, "当前档位", "level");
+        AddDataRow(grid, "模式", "mode");
+        AddDataRow(grid, "强冷剩余", "remaining");
+        AddDataRow(grid, "安全超时", "timeout");
+        AddDataRow(grid, "数据来源", "source");
+        AddDataRow(grid, "传感器状态", "sensor");
+        AddDataRow(grid, "强冷超时提示", "timeoutNotified");
+
+        group.Controls.Add(grid);
+        return group;
+    }
+
+    private void AddDataRow(TableLayoutPanel grid, string title, string key)
+    {
+        var row = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var titleLabel = new Label
+        {
+            Text = title,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 9f),
+        };
+        var valueLabel = new Label
+        {
+            Text = "—",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Consolas", 10f),
+        };
+
+        grid.Controls.Add(titleLabel, 0, row);
+        grid.Controls.Add(valueLabel, 1, row);
+        _valueLabels[key] = valueLabel;
+    }
+
+    private Control BuildSettingsPanel()
+    {
+        var group = new GroupBox { Text = "阈值设置（修改即生效并保存）", Dock = DockStyle.Fill };
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            Padding = new Padding(10),
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110f));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60f));
+
+        _highTemperature = CreateNumber(75, 80, _config.HighThresholdCelsius);
+        _lowTemperature = CreateNumber(60, 65, _config.LowThresholdCelsius);
+        _highDwell = CreateNumber(1, 60, _config.HighDwellSeconds);
+        _lowDwell = CreateNumber(1, 60, _config.LowDwellSeconds);
+        _cpuThreshold = CreateNumber(1, 100, _config.CpuUsageThresholdPercent);
+
+        AddSettingRow(grid, "高温触发阈值（°C）", _highTemperature, "75–80；≥ 该值累计迟滞后切强冷");
+        AddSettingRow(grid, "低温回落阈值（°C）", _lowTemperature, "60–65；≤ 该值累计迟滞后回落 DYTC");
+        AddSettingRow(grid, "高温迟滞（秒）", _highDwell, "1–60；默认 3");
+        AddSettingRow(grid, "低温迟滞（秒）", _lowDwell, "1–60；默认 5");
+        AddSettingRow(grid, "CPU 占用阈值（%）", _cpuThreshold, "1–100；无温度时按占用判断");
+
+        var statusRow = grid.RowCount++;
+        _saveStatus = new Label
+        {
+            Text = "尚未修改",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 9f),
+            ForeColor = Color.DimGray,
+        };
+        grid.Controls.Add(_saveStatus, 0, statusRow);
+        grid.SetColumnSpan(_saveStatus, 3);
+
+        group.Controls.Add(grid);
+        return group;
+    }
+
+    private NumericUpDown CreateNumber(int minimum, int maximum, int value)
+    {
+        var input = new NumericUpDown
+        {
+            Minimum = minimum,
+            Maximum = maximum,
+            Value = Math.Clamp(value, minimum, maximum),
+            Width = 90,
+            Anchor = AnchorStyles.Left,
+        };
+        input.ValueChanged += OnSettingChanged;
+        return input;
+    }
+
+    private static void AddSettingRow(
+        TableLayoutPanel grid,
+        string title,
+        NumericUpDown input,
+        string hint)
+    {
+        var row = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(
+            new Label
+            {
+                Text = title,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 9f),
+            },
+            0,
+            row);
+        grid.Controls.Add(input, 1, row);
+        grid.Controls.Add(
+            new Label
+            {
+                Text = hint,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Segoe UI", 8f),
+                ForeColor = Color.DimGray,
+            },
+            2,
+            row);
+    }
+
+    private void OnSettingChanged(object? sender, EventArgs e)
+    {
+        if (_syncing)
+        {
+            return;
+        }
+
+        // 直接写共享配置实例；托盘回调负责 Sanitize（含低<高跨字段）与持久化。
+        _config.HighThresholdCelsius = (int)_highTemperature.Value;
+        _config.LowThresholdCelsius = (int)_lowTemperature.Value;
+        _config.HighDwellSeconds = (int)_highDwell.Value;
+        _config.LowDwellSeconds = (int)_lowDwell.Value;
+        _config.CpuUsageThresholdPercent = (int)_cpuThreshold.Value;
+
+        var saved = _applyConfig();
+        SyncFromConfig();
+        _saveStatus.Text = saved ? "已应用并保存" : "已应用，但保存失败（详见托盘提示）";
+        _saveStatus.ForeColor = saved ? Color.ForestGreen : Color.Firebrick;
+    }
+
+    /// <summary>从共享配置回填控件，吸收 Sanitize 的钳制/默认值，避免界面与生效值分叉。</summary>
+    private void SyncFromConfig()
+    {
+        _syncing = true;
+        try
+        {
+            _highTemperature.Value = Math.Clamp(_config.HighThresholdCelsius, 75, 80);
+            _lowTemperature.Value = Math.Clamp(_config.LowThresholdCelsius, 60, 65);
+            _highDwell.Value = Math.Clamp(_config.HighDwellSeconds, 1, 60);
+            _lowDwell.Value = Math.Clamp(_config.LowDwellSeconds, 1, 60);
+            _cpuThreshold.Value = Math.Clamp(_config.CpuUsageThresholdPercent, 1, 100);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    private void RefreshData()
+    {
+        DashboardData data;
+        try
+        {
+            data = _dataProvider();
+        }
+        catch
+        {
+            // 瞬时取数异常保持上一帧，不把仪表盘刷新升级成全局异常。
+            return;
+        }
+
+        ApplyData(data);
+    }
+
+    private void ApplyData(DashboardData data)
+    {
+        var snapshot = data.Snapshot;
+        if (snapshot is null)
+        {
+            SetValue("package", "尚无可信快照（采样基线中）");
+            SetValue("coreMax", "—");
+            SetValue("power", "—");
+            SetValue("usage", "—");
+            SetValue("throttling", "—");
+            SetValue("source", "—");
+        }
+        else
+        {
+            SetValue("package", FormatTemperature(snapshot.CpuPackageTemperatureCelsius));
+            SetValue("coreMax", FormatTemperature(snapshot.MaxCoreTemperatureCelsius));
+            SetValue("power", FormatWatts(snapshot.PackagePowerWatts));
+            SetValue("usage", FormatPercent(snapshot.CpuUsagePercent));
+            SetValue("throttling", snapshot.IsThermalThrottling ? "是" : "否");
+            SetValue("source", snapshot.Source.ToString());
+        }
+
+        SetValue("level", LevelText(data.Level));
+        SetValue("mode", ModeText(data.Mode));
+        SetValue("remaining", FormatRemaining(data.RemainingMaxCooling));
+        SetValue("timeout", $"{data.ForceMaxTimeout.TotalHours:0} 小时");
+        SetValue("sensor", data.TelemetryFailing ? "连续失败（已回落安全策略）" : "正常");
+        SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
+    }
+
+    private void SetValue(string key, string text)
+    {
+        if (_valueLabels.TryGetValue(key, out var label))
+        {
+            label.Text = text;
+        }
+    }
+
+    private static string FormatRemaining(TimeSpan? remaining)
+    {
+        if (remaining is not { } value)
+        {
+            return "—（非强冷）";
+        }
+
+        if (value <= TimeSpan.Zero)
+        {
+            return "即将超时";
+        }
+
+        return $"{(int)value.TotalHours:00}:{value.Minutes:00}:{value.Seconds:00}";
+    }
+
+    private static string FormatTemperature(double? value) => value is { } celsius ? $"{celsius:0.0} °C" : "n/a";
+
+    private static string FormatWatts(double? value) => value is { } watts ? $"{watts:0.0} W" : "n/a";
+
+    private static string FormatPercent(double? value) => value is { } percent ? $"{percent:0.0} %" : "n/a";
+
+    private static string LevelText(FanLevel level) => level switch
+    {
+        FanLevel.MaxCooling => "强冷满转",
+        FanLevel.DytcPerformance => "DYTC 性能档",
+        _ => "EC 自主",
+    };
+
+    private static string ModeText(ThermalMode mode) => mode switch
+    {
+        ThermalMode.ForceMax => "锁死强冷（ForceMax）",
+        ThermalMode.Normal => "EC 自主（Normal）",
+        _ => "自动温控（Auto）",
+    };
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _refreshTimer.Stop();
+        _refreshTimer.Dispose();
+        base.OnFormClosed(e);
+    }
+}

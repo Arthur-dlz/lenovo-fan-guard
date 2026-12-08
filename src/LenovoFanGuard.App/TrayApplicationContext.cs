@@ -1,6 +1,5 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
-using System.Text;
 using LenovoFanGuard.Core.Control;
 using LenovoFanGuard.Core.Hardware;
 using LenovoFanGuard.Core.Persistence;
@@ -627,43 +626,43 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        var form = new DashboardForm(BuildDashboardText);
+        var form = new DashboardForm(BuildDashboardData, _config, OnDashboardConfigChanged);
         _dashboard = form;
         form.FormClosed += (_, _) => _dashboard = null;
         form.Show();
     }
 
-    private string BuildDashboardText()
+    private DashboardData BuildDashboardData()
     {
         TelemetrySnapshot? snapshot;
+        bool telemetryFailing;
         lock (_snapshotGate)
         {
             snapshot = _latestSnapshot;
+            telemetryFailing = _telemetryFailing;
         }
 
-        var builder = new StringBuilder();
-        builder.AppendLine($"模式      : {ModeText(_config.Mode)}");
-        builder.AppendLine($"当前档位  : {LevelText(_controller.CurrentLevel)}");
-        builder.AppendLine($"安全超时  : {_config.ForceMaxTimeout.TotalHours:0} 小时");
-        builder.AppendLine();
-        if (snapshot is null)
-        {
-            builder.AppendLine("遥测      : 尚无可信快照（采样基线中）");
-        }
-        else
-        {
-            builder.AppendLine($"来源      : {snapshot.Source}");
-            builder.AppendLine($"封装温度  : {FormatTemperature(snapshot.CpuPackageTemperatureCelsius)}");
-            builder.AppendLine($"核心最高温: {FormatTemperature(snapshot.MaxCoreTemperatureCelsius)}");
-            builder.AppendLine($"封装功耗  : {FormatWatts(snapshot.PackagePowerWatts)}");
-            builder.AppendLine($"CPU 占用  : {FormatPercent(snapshot.CpuUsagePercent)}");
-            builder.AppendLine($"降频标志  : {(snapshot.IsThermalThrottling ? "是" : "否")}");
-        }
+        return new DashboardData(
+            snapshot,
+            _config.Mode,
+            _controller.CurrentLevel,
+            _controller.RemainingMaxCoolingTime,
+            _config.ForceMaxTimeout,
+            telemetryFailing,
+            _timeoutNotified);
+    }
 
-        builder.AppendLine();
-        builder.AppendLine($"传感器状态: {(_telemetryFailing ? "连续失败（已回落安全策略）" : "正常")}");
-        builder.AppendLine($"强冷超时提示: {(_timeoutNotified ? "已提示" : "未触发")}");
-        return builder.ToString();
+    /// <summary>
+    /// 仪表盘阈值变更回调：先按与启动相同的规则 Sanitize（含范围钳制与低&lt;高），
+    /// 再清空策略累计让新阈值下一拍立即生效，最后持久化；返回是否保存成功。
+    /// </summary>
+    private bool OnDashboardConfigChanged()
+    {
+        Sanitize(_config);
+        _policy.Reset();
+        _lastPolicyEvaluation = DateTimeOffset.UtcNow;
+        UpdateMenuState();
+        return TrySave();
     }
 
     private void RefreshTray()
@@ -715,15 +714,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _timeout4hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(4);
     }
 
-    private void TrySave()
+    /// <summary>保存配置；成功返回 true，失败弹托盘提示并返回 false（供仪表盘显示保存状态）。</summary>
+    private bool TrySave()
     {
         try
         {
             _store.Save(_config);
+            return true;
         }
         catch (Exception ex)
         {
             ShowBalloon("配置保存失败", ex.Message, ToolTipIcon.Warning);
+            return false;
         }
     }
 
@@ -806,12 +808,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         ThermalMode.Normal => "Normal",
         _ => "Auto",
     };
-
-    private static string FormatTemperature(double? value) => value is { } celsius ? $"{celsius:0.0} °C" : "n/a";
-
-    private static string FormatWatts(double? value) => value is { } watts ? $"{watts:0.0} W" : "n/a";
-
-    private static string FormatPercent(double? value) => value is { } percent ? $"{percent:0.0} %" : "n/a";
 
     private void OnApplicationExit(object? sender, EventArgs e) => Shutdown();
 
@@ -1043,56 +1039,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         public void SetDytcPerformance(uint mode) => _inner.SetDytcPerformance(mode);
 
         public void RestoreDytcPerformance(uint initialMode) => _inner.RestoreDytcPerformance(initialMode);
-    }
-
-    /// <summary>仪表盘：只读展示遥测/模式/档位，1s 自刷新。</summary>
-    private sealed class DashboardForm : Form
-    {
-        private readonly System.Windows.Forms.Timer _refreshTimer;
-        private readonly Label _label;
-
-        public DashboardForm(Func<string> textProvider)
-        {
-            Text = "LenovoFanGuard 仪表盘";
-            StartPosition = FormStartPosition.CenterScreen;
-            Width = 480;
-            Height = 320;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-
-            _label = new Label
-            {
-                Dock = DockStyle.Fill,
-                Font = new Font("Consolas", 10f),
-                Padding = new Padding(16),
-                Text = ReadTextSafely(textProvider),
-            };
-            Controls.Add(_label);
-
-            _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            _refreshTimer.Tick += (_, _) => _label.Text = ReadTextSafely(textProvider);
-            _refreshTimer.Start();
-        }
-
-        /// <summary>刷新失败时保持上一帧，绝不把瞬时渲染异常放大成全局异常退出。</summary>
-        private string ReadTextSafely(Func<string> textProvider)
-        {
-            try
-            {
-                return textProvider();
-            }
-            catch (Exception ex)
-            {
-                return $"遥测刷新失败（保持上一帧）：{ex.Message}";
-            }
-        }
-
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            _refreshTimer.Stop();
-            _refreshTimer.Dispose();
-            base.OnFormClosed(e);
-        }
     }
 
     /// <summary>
