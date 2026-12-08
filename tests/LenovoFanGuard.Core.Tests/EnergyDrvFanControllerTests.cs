@@ -1,0 +1,231 @@
+using LenovoFanGuard.Core.Hardware;
+using Xunit;
+
+namespace LenovoFanGuard.Core.Tests;
+
+/// <summary>
+/// EnergyDrvFanController 契约：初始 DYTC 档捕获、三级切换、8.95s 强冷续保、
+/// 30s DYTC 续保、退出兜底顺序与 3h 安全超时。使用 Fake 传输与可控时钟。
+/// </summary>
+public sealed class EnergyDrvFanControllerTests
+{
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 8, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class FakeEnergyDrvTransport : IEnergyDrvTransport
+    {
+        public List<string> Calls { get; } = new();
+
+        public bool GetSucceeds { get; set; }
+
+        public uint InitialMode { get; set; } = EnergyDrvProtocol.DytcPerformanceMode;
+
+        public uint ReadMaxCoolingState()
+        {
+            Calls.Add("read");
+            return EnergyDrvProtocol.MaxCoolingStateNormal;
+        }
+
+        public void WriteMaxCooling(bool enabled) => Calls.Add(enabled ? "fast" : "normal");
+
+        public uint QueryDytc()
+        {
+            Calls.Add("query");
+            return EnergyDrvProtocol.DytcQueryResult;
+        }
+
+        public bool TryGetDytcPerformance(out uint mode)
+        {
+            Calls.Add("get");
+            mode = InitialMode;
+            return GetSucceeds;
+        }
+
+        public void SetDytcPerformance(uint mode) => Calls.Add($"set:0x{mode:X}");
+
+        public void RestoreDytcPerformance(uint initialMode) => Calls.Add($"restore:0x{initialMode:X}");
+    }
+
+    [Fact]
+    public void Constructor_GetSucceeds_RestoreDefaultWritesInitialBack()
+    {
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        controller.RestoreDefault();
+
+        Assert.Equal(new[] { "get", "normal", "restore:0xBEEF" }, transport.Calls);
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+    }
+
+    [Fact]
+    public void Constructor_GetFails_RestoreDefaultWritesNoDytcValue()
+    {
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = false };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        controller.RestoreDefault();
+
+        Assert.Equal(new[] { "get", "normal" }, transport.Calls);
+    }
+
+    [Fact]
+    public void SetLevel_MaxCooling_WritesFastAndSetsCurrentLevel()
+    {
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+        Assert.Equal(new[] { "get", "fast" }, transport.Calls);
+    }
+
+    [Fact]
+    public void SetLevel_DytcPerformance_WritesNormalThenSetPerformanceMode()
+    {
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        controller.SetLevel(FanLevel.DytcPerformance);
+
+        Assert.Equal(FanLevel.DytcPerformance, controller.CurrentLevel);
+        Assert.Equal(new[] { "get", "normal", "set:0x12B001" }, transport.Calls);
+    }
+
+    [Fact]
+    public void SetLevel_EcAuto_WritesOnlyNormal()
+    {
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        controller.SetLevel(FanLevel.EcAuto);
+
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.Equal(new[] { "get", "normal" }, transport.Calls);
+    }
+
+    [Fact]
+    public void Tick_BeforeRefreshInterval_DoesNotRefresh()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        time.Now += TimeSpan.FromSeconds(8.949);
+        controller.Tick();
+
+        Assert.Equal(new[] { "get", "fast" }, transport.Calls);
+    }
+
+    [Fact]
+    public void Tick_AtRefreshInterval_WritesNormalThenFast()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        time.Now += TimeSpan.FromSeconds(8.950);
+        controller.Tick();
+
+        Assert.Equal(new[] { "get", "fast", "normal", "fast" }, transport.Calls);
+    }
+
+    [Fact]
+    public void Tick_SkippingTwoPeriods_RefreshesOnlyOnce()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        time.Now += TimeSpan.FromSeconds(30);
+        controller.Tick();
+        controller.Tick();
+
+        Assert.Equal(new[] { "get", "fast", "normal", "fast" }, transport.Calls);
+    }
+
+    [Fact]
+    public void Tick_Dytc_RefreshesAfter30Seconds()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.DytcPerformance);
+
+        time.Now += TimeSpan.FromSeconds(30);
+        controller.Tick();
+
+        Assert.Equal(new[] { "get", "normal", "set:0x12B001", "set:0x12B001" }, transport.Calls);
+    }
+
+    [Fact]
+    public void Tick_EcAuto_DoesNothing()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.EcAuto);
+        var countAfterSetLevel = transport.Calls.Count;
+
+        time.Now += TimeSpan.FromHours(1);
+        controller.Tick();
+
+        Assert.Equal(countAfterSetLevel, transport.Calls.Count);
+    }
+
+    [Fact]
+    public void RestoreDefault_StopsRefreshAndSubsequentTickDoesNothing()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = false };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        controller.RestoreDefault();
+
+        Assert.Equal(new[] { "get", "fast", "normal" }, transport.Calls);
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+
+        time.Now += TimeSpan.FromHours(1);
+        controller.Tick();
+
+        Assert.Equal(new[] { "get", "fast", "normal" }, transport.Calls);
+    }
+
+    [Fact]
+    public void Tick_AfterSafetyTimeout_RestoresDefaultAndFlagsTimeout()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick();
+
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.True(controller.MaxCoolingTimedOut);
+        Assert.Equal(new[] { "get", "fast", "normal", "restore:0xBEEF" }, transport.Calls);
+
+        time.Now += TimeSpan.FromHours(1);
+        controller.Tick();
+
+        Assert.Equal(4, transport.Calls.Count);
+    }
+
+    [Fact]
+    public void SetLevel_InvalidEnum_Throws()
+    {
+        var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), new FakeTimeProvider());
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => controller.SetLevel((FanLevel)99));
+    }
+}

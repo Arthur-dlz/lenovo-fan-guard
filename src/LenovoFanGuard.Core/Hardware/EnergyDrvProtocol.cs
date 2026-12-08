@@ -12,6 +12,9 @@ public static class EnergyDrvProtocol
     /// <summary>IOCTL 0x831020C4：读强冷状态（读 uint32(14)）。</summary>
     public const uint MaxCoolingReadIoctl = 0x831020C4;
 
+    /// <summary>强冷状态读取的输入参数：uint32(14)。</summary>
+    public const uint MaxCoolingReadParameter = 14;
+
     /// <summary>强冷状态读值：NORMAL。</summary>
     public const uint MaxCoolingStateNormal = 133;
 
@@ -24,8 +27,14 @@ public static class EnergyDrvProtocol
     /// <summary>DYTC Query 参数（实测返回 0x50000101）。</summary>
     public const uint DytcQuery = 0x00000000;
 
+    /// <summary>DYTC Query 实测返回（能力/状态有效）。</summary>
+    public const uint DytcQueryResult = 0x50000101;
+
     /// <summary>DYTC GET 性能档参数。</summary>
     public const uint DytcGet = 0x00000002;
+
+    /// <summary>强冷写入 payload：{6, 1, enabled ? 1 : 0}。</summary>
+    public static uint[] MaxCoolingPayload(bool enabled) => new[] { 6u, 1u, enabled ? 1u : 0u };
 
     /// <summary>
     /// DYTC 性能档 SET 请求值（实测返回 0x8012b01）。它只是 SET 写入值；
