@@ -21,6 +21,18 @@ public static class EnergyDrvProtocol
     /// <summary>强冷状态读值：FAST（全速）。</summary>
     public const uint MaxCoolingStateFast = 3;
 
+    /// <summary>
+    /// 把 IOCTL 0x831020C4 读到的原始 uint32 解码为 <see cref="MaxCoolingState"/>：
+    /// 3 → Fast，133 → Normal，其余（含翻转未完成的中间值）→ Unknown。
+    /// </summary>
+    public static MaxCoolingState DecodeMaxCoolingState(uint raw)
+        => raw switch
+        {
+            MaxCoolingStateFast => MaxCoolingState.Fast,
+            MaxCoolingStateNormal => MaxCoolingState.Normal,
+            _ => MaxCoolingState.Unknown,
+        };
+
     /// <summary>IOCTL 0x8310213C：DYTC 查询/读写。</summary>
     public const uint DytcIoctl = 0x8310213C;
 

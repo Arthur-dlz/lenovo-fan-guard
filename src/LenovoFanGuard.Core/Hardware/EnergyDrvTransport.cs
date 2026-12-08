@@ -7,15 +7,30 @@ namespace LenovoFanGuard.Core.Hardware;
 public sealed class EnergyDrvTransport : IEnergyDrvTransport
 {
     private readonly IEnergyDrvIo _io;
+    private readonly TimeProvider _time;
+    private readonly Action<TimeSpan> _sleep;
 
     public EnergyDrvTransport() : this(new Win32EnergyDrvIo())
     {
     }
 
     public EnergyDrvTransport(IEnergyDrvIo io)
+        : this(io, TimeProvider.System, static delay => Thread.Sleep(delay))
+    {
+    }
+
+    /// <summary>
+    /// 可注入时钟与睡眠的构造：<paramref name="timeProvider"/> 用于超时判定，
+    /// <paramref name="sleep"/> 用于轮询间隔（测试注入即可脱真实等待）。
+    /// </summary>
+    public EnergyDrvTransport(IEnergyDrvIo io, TimeProvider timeProvider, Action<TimeSpan> sleep)
     {
         ArgumentNullException.ThrowIfNull(io);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(sleep);
         _io = io;
+        _time = timeProvider;
+        _sleep = sleep;
     }
 
     public uint ReadMaxCoolingState()
@@ -23,6 +38,36 @@ public sealed class EnergyDrvTransport : IEnergyDrvTransport
             EnergyDrvProtocol.MaxCoolingReadIoctl,
             new[] { EnergyDrvProtocol.MaxCoolingReadParameter },
             sizeof(uint));
+
+    /// <summary>读 0x831020C4 并解码为 <see cref="MaxCoolingState"/>（单次读，不容忍翻转延迟）。</summary>
+    public MaxCoolingState ReadMaxCoolingStateDecoded()
+        => EnergyDrvProtocol.DecodeMaxCoolingState(ReadMaxCoolingState());
+
+    /// <summary>
+    /// 阻塞式诊断/CLI 辅助：写强冷后轮询 0x831020C4，直到解码为期望状态
+    /// （<paramref name="enabled"/> 为 true 期望 Fast，false 期望 Normal）或超时，
+    /// 返回最后一次解码结果。默认 200ms 超时、50ms 轮询（实测 EC 翻转约 100–200ms）。
+    /// 控制器控制路径不调用本方法，禁止在 UI 线程调用；翻转更慢的机型可传更长 timeout。
+    /// </summary>
+    public MaxCoolingState WaitForMaxCoolingState(
+        bool enabled,
+        TimeSpan? timeout = null,
+        TimeSpan? pollInterval = null)
+    {
+        var waitFor = enabled ? MaxCoolingState.Fast : MaxCoolingState.Normal;
+        var limit = timeout ?? TimeSpan.FromMilliseconds(200);
+        var interval = pollInterval ?? TimeSpan.FromMilliseconds(50);
+        var start = _time.GetUtcNow();
+
+        var state = ReadMaxCoolingStateDecoded();
+        while (state != waitFor && _time.GetUtcNow() - start < limit)
+        {
+            _sleep(interval);
+            state = ReadMaxCoolingStateDecoded();
+        }
+
+        return state;
+    }
 
     public void WriteMaxCooling(bool enabled)
         => _io.Invoke(

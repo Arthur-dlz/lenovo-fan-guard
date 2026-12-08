@@ -14,6 +14,8 @@ public sealed class EnergyDrvTransportTests
     {
         public List<(uint Ioctl, uint[] Input, uint OutputSize)> Invocations { get; } = new();
 
+        public Queue<uint> ReturnValues { get; } = new();
+
         public uint ReturnValue { get; set; }
 
         public bool TryInvokeResult { get; set; } = true;
@@ -30,7 +32,7 @@ public sealed class EnergyDrvTransportTests
                 throw ExceptionToThrow;
             }
 
-            return ReturnValue;
+            return ReturnValues.Count > 0 ? ReturnValues.Dequeue() : ReturnValue;
         }
 
         public bool TryInvoke(uint ioctl, uint[] input, out uint output)
@@ -44,6 +46,15 @@ public sealed class EnergyDrvTransportTests
             output = TryInvokeOutput;
             return TryInvokeResult;
         }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 8, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
+
+        public void Advance(TimeSpan delta) => Now += delta;
     }
 
     [Fact]
@@ -179,5 +190,83 @@ public sealed class EnergyDrvTransportTests
         Assert.Equal(0x50000101u, EnergyDrvProtocol.DytcQueryResult);
         Assert.Equal(new uint[] { 6, 1, 1 }, EnergyDrvProtocol.MaxCoolingPayload(true));
         Assert.Equal(new uint[] { 6, 1, 0 }, EnergyDrvProtocol.MaxCoolingPayload(false));
+    }
+
+    [Fact]
+    public void MaxCoolingState_ExposesNormalFastUnknown()
+    {
+        // 只断言成员存在，不锁数值（数值是实现细节，协议值由 Decode 测试锁定）。
+        var values = Enum.GetValues<MaxCoolingState>();
+
+        Assert.Contains(MaxCoolingState.Normal, values);
+        Assert.Contains(MaxCoolingState.Fast, values);
+        Assert.Contains(MaxCoolingState.Unknown, values);
+    }
+
+    [Fact]
+    public void DecodeMaxCoolingState_MapsRawValues()
+    {
+        Assert.Equal(MaxCoolingState.Normal, EnergyDrvProtocol.DecodeMaxCoolingState(133));
+        Assert.Equal(MaxCoolingState.Fast, EnergyDrvProtocol.DecodeMaxCoolingState(3));
+        Assert.Equal(MaxCoolingState.Unknown, EnergyDrvProtocol.DecodeMaxCoolingState(0));
+        Assert.Equal(MaxCoolingState.Unknown, EnergyDrvProtocol.DecodeMaxCoolingState(1));
+        Assert.Equal(MaxCoolingState.Unknown, EnergyDrvProtocol.DecodeMaxCoolingState(uint.MaxValue));
+    }
+
+    [Fact]
+    public void ReadMaxCoolingState_RawValuesDecodeThroughTransport()
+    {
+        var io = new RecordingEnergyDrvIo { ReturnValue = EnergyDrvProtocol.MaxCoolingStateFast };
+        IEnergyDrvTransport transport = new EnergyDrvTransport(io);
+
+        // 接口读 raw → 协议层解码：锁住枚举与 IEnergyDrvTransport.ReadMaxCoolingState() 的衔接。
+        var decoded = EnergyDrvProtocol.DecodeMaxCoolingState(transport.ReadMaxCoolingState());
+
+        Assert.Equal(MaxCoolingState.Fast, decoded);
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_ToleratesFlipDelay()
+    {
+        var io = new RecordingEnergyDrvIo();
+        io.ReturnValues.Enqueue(0u); // 写入后翻转尚未完成：读到未知值。
+        io.ReturnValues.Enqueue(EnergyDrvProtocol.MaxCoolingStateFast);
+        var time = new ManualTimeProvider();
+        var transport = new EnergyDrvTransport(io, time, time.Advance);
+        var start = time.Now;
+
+        var state = transport.WaitForMaxCoolingState(enabled: true);
+
+        Assert.Equal(MaxCoolingState.Fast, state);
+        Assert.Equal(TimeSpan.FromMilliseconds(50), time.Now - start);
+        Assert.Equal(2, io.Invocations.Count);
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_TimesOutAndReturnsLastState()
+    {
+        var io = new RecordingEnergyDrvIo(); // 始终返回 0 → Unknown。
+        var time = new ManualTimeProvider();
+        var transport = new EnergyDrvTransport(io, time, time.Advance);
+        var start = time.Now;
+
+        var state = transport.WaitForMaxCoolingState(enabled: true);
+
+        Assert.Equal(MaxCoolingState.Unknown, state);
+        Assert.True(time.Now - start >= TimeSpan.FromMilliseconds(200), "应按默认 200ms 超时返回");
+    }
+
+    [Fact]
+    public void WaitForMaxCoolingState_NormalFromDisabledWrite()
+    {
+        var io = new RecordingEnergyDrvIo();
+        io.ReturnValues.Enqueue(0u);
+        io.ReturnValues.Enqueue(EnergyDrvProtocol.MaxCoolingStateNormal);
+        var time = new ManualTimeProvider();
+        var transport = new EnergyDrvTransport(io, time, time.Advance);
+
+        var state = transport.WaitForMaxCoolingState(enabled: false);
+
+        Assert.Equal(MaxCoolingState.Normal, state);
     }
 }
