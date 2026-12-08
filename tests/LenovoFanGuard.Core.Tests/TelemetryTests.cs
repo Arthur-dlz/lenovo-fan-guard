@@ -103,6 +103,23 @@ public sealed class TelemetryTests
         Assert.Equal(100, usage);
     }
 
+    [Theory]
+    [InlineData(1000UL, 2000UL, 1000UL)]
+    [InlineData(0UL, 0UL, 0UL)]
+    [InlineData(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue)]
+    public void Sampler_IdenticalSamples_ReturnsFalseWithoutNaN(ulong idle, ulong kernel, ulong user)
+    {
+        var sample = Sample(idle, kernel, user);
+        var sampler = new SystemTimesCpuUsageSampler(new QueueSystemTimesSource(sample, sample));
+
+        Assert.False(sampler.TryGetUsagePercent(out _));
+
+        // 两次读数完全相同：delta 全 0，必须走防除零分支返回 false，usage 保持 0 而非 NaN。
+        Assert.False(sampler.TryGetUsagePercent(out var usage));
+        Assert.False(double.IsNaN(usage));
+        Assert.Equal(0, usage);
+    }
+
     [Fact]
     public void Sampler_CounterRegression_ReturnsFalseOnce()
     {
