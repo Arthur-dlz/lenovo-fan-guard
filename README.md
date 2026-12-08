@@ -48,7 +48,10 @@ dotnet build LenovoFanGuard.sln -c Release
 dotnet test LenovoFanGuard.sln -c Release --no-build
 ```
 
-本地发布 win-x64 单文件（产物在 `publish/win-x64`）：
+测试工程目前只有 `tests/LenovoFanGuard.Core.Tests`（111 个用例），App/CLI 还没有测试项目，
+因此 `dotnet test LenovoFanGuard.sln` 的实际覆盖是 Core 层；这与 CI 的 Test 步骤口径一致。
+
+本地发布 win-x64 单文件（产物在 `publish/win-x64`，该目录已在 `.gitignore` 中忽略）：
 
 ```bash
 dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj \

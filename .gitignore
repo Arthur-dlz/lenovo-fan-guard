@@ -14,5 +14,6 @@
 
 # Local logs and runtime data (artifacts belong in D:/3-huancun/lenovo-fan-guard-build)
 out/
+publish/
 *.log
 !docs/**/*.log
