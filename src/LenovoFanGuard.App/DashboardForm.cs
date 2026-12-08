@@ -18,7 +18,7 @@ internal sealed record DashboardData(
 /// <summary>
 /// 仪表盘：左侧实时数据（封装温度/最高核心/功耗/占用/降频/档位/强冷剩余/来源），
 /// 右侧阈值设置（高温/低温/迟滞/CPU 占用阈值）。数据只读托盘快照，绝不直接读硬件；
-/// 阈值改动写共享 <see cref="ThermalPolicyConfig"/> 后由托盘回调 Sanitize+Save，
+/// 阈值改动写共享 <see cref="ThermalPolicyConfig"/> 后由托盘回调 ThermalPolicyConfigSanitizer.Sanitize+Save，
 /// 再从配置回填控件，保证界面显示与实际生效值一致。
 /// </summary>
 internal sealed class DashboardForm : Form
@@ -147,17 +147,37 @@ internal sealed class DashboardForm : Form
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60f));
 
-        _highTemperature = CreateNumber(75, 80, _config.HighThresholdCelsius);
-        _lowTemperature = CreateNumber(60, 65, _config.LowThresholdCelsius);
-        _highDwell = CreateNumber(1, 60, _config.HighDwellSeconds);
-        _lowDwell = CreateNumber(1, 60, _config.LowDwellSeconds);
-        _cpuThreshold = CreateNumber(1, 100, _config.CpuUsageThresholdPercent);
+        _highTemperature = CreateNumber(
+            ThermalPolicyConfigSanitizer.MinHighThresholdCelsius,
+            ThermalPolicyConfigSanitizer.MaxHighThresholdCelsius,
+            _config.HighThresholdCelsius);
+        _lowTemperature = CreateNumber(
+            ThermalPolicyConfigSanitizer.MinLowThresholdCelsius,
+            ThermalPolicyConfigSanitizer.MaxLowThresholdCelsius,
+            _config.LowThresholdCelsius);
+        _highDwell = CreateNumber(
+            ThermalPolicyConfigSanitizer.MinDwellSeconds,
+            ThermalPolicyConfigSanitizer.MaxDwellSeconds,
+            _config.HighDwellSeconds);
+        _lowDwell = CreateNumber(
+            ThermalPolicyConfigSanitizer.MinDwellSeconds,
+            ThermalPolicyConfigSanitizer.MaxDwellSeconds,
+            _config.LowDwellSeconds);
+        _cpuThreshold = CreateNumber(
+            ThermalPolicyConfigSanitizer.MinCpuThresholdPercent,
+            ThermalPolicyConfigSanitizer.MaxCpuThresholdPercent,
+            _config.CpuUsageThresholdPercent);
 
-        AddSettingRow(grid, "高温触发阈值（°C）", _highTemperature, "75–80；≥ 该值累计迟滞后切强冷");
-        AddSettingRow(grid, "低温回落阈值（°C）", _lowTemperature, "60–65；≤ 该值累计迟滞后回落 DYTC");
-        AddSettingRow(grid, "高温迟滞（秒）", _highDwell, "1–60；默认 3");
-        AddSettingRow(grid, "低温迟滞（秒）", _lowDwell, "1–60；默认 5");
-        AddSettingRow(grid, "CPU 占用阈值（%）", _cpuThreshold, "1–100；无温度时按占用判断");
+        AddSettingRow(grid, "高温触发阈值（°C）", _highTemperature,
+            $"{ThermalPolicyConfigSanitizer.MinHighThresholdCelsius}–{ThermalPolicyConfigSanitizer.MaxHighThresholdCelsius}；≥ 该值累计迟滞后切强冷");
+        AddSettingRow(grid, "低温回落阈值（°C）", _lowTemperature,
+            $"{ThermalPolicyConfigSanitizer.MinLowThresholdCelsius}–{ThermalPolicyConfigSanitizer.MaxLowThresholdCelsius}；≤ 该值累计迟滞后回落 DYTC");
+        AddSettingRow(grid, "高温迟滞（秒）", _highDwell,
+            $"{ThermalPolicyConfigSanitizer.MinDwellSeconds}–{ThermalPolicyConfigSanitizer.MaxDwellSeconds}；默认 {ThermalPolicyConfigSanitizer.DefaultHighDwellSeconds}");
+        AddSettingRow(grid, "低温迟滞（秒）", _lowDwell,
+            $"{ThermalPolicyConfigSanitizer.MinDwellSeconds}–{ThermalPolicyConfigSanitizer.MaxDwellSeconds}；默认 {ThermalPolicyConfigSanitizer.DefaultLowDwellSeconds}");
+        AddSettingRow(grid, "CPU 占用阈值（%）", _cpuThreshold,
+            $"{ThermalPolicyConfigSanitizer.MinCpuThresholdPercent}–{ThermalPolicyConfigSanitizer.MaxCpuThresholdPercent}；无温度时按占用判断");
 
         var statusRow = grid.RowCount++;
         _saveStatus = new Label
@@ -228,7 +248,7 @@ internal sealed class DashboardForm : Form
             return;
         }
 
-        // 直接写共享配置实例；托盘回调负责 Sanitize（含低<高跨字段）与持久化。
+        // 直接写共享配置实例；托盘回调负责 ThermalPolicyConfigSanitizer.Sanitize（含低<高跨字段）与持久化。
         _config.HighThresholdCelsius = (int)_highTemperature.Value;
         _config.LowThresholdCelsius = (int)_lowTemperature.Value;
         _config.HighDwellSeconds = (int)_highDwell.Value;
@@ -241,17 +261,32 @@ internal sealed class DashboardForm : Form
         _saveStatus.ForeColor = saved ? Color.ForestGreen : Color.Firebrick;
     }
 
-    /// <summary>从共享配置回填控件，吸收 Sanitize 的钳制/默认值，避免界面与生效值分叉。</summary>
+    /// <summary>从共享配置回填控件，吸收 ThermalPolicyConfigSanitizer 的钳制/默认值，避免界面与生效值分叉。</summary>
     private void SyncFromConfig()
     {
         _syncing = true;
         try
         {
-            _highTemperature.Value = Math.Clamp(_config.HighThresholdCelsius, 75, 80);
-            _lowTemperature.Value = Math.Clamp(_config.LowThresholdCelsius, 60, 65);
-            _highDwell.Value = Math.Clamp(_config.HighDwellSeconds, 1, 60);
-            _lowDwell.Value = Math.Clamp(_config.LowDwellSeconds, 1, 60);
-            _cpuThreshold.Value = Math.Clamp(_config.CpuUsageThresholdPercent, 1, 100);
+            _highTemperature.Value = Math.Clamp(
+                _config.HighThresholdCelsius,
+                ThermalPolicyConfigSanitizer.MinHighThresholdCelsius,
+                ThermalPolicyConfigSanitizer.MaxHighThresholdCelsius);
+            _lowTemperature.Value = Math.Clamp(
+                _config.LowThresholdCelsius,
+                ThermalPolicyConfigSanitizer.MinLowThresholdCelsius,
+                ThermalPolicyConfigSanitizer.MaxLowThresholdCelsius);
+            _highDwell.Value = Math.Clamp(
+                _config.HighDwellSeconds,
+                ThermalPolicyConfigSanitizer.MinDwellSeconds,
+                ThermalPolicyConfigSanitizer.MaxDwellSeconds);
+            _lowDwell.Value = Math.Clamp(
+                _config.LowDwellSeconds,
+                ThermalPolicyConfigSanitizer.MinDwellSeconds,
+                ThermalPolicyConfigSanitizer.MaxDwellSeconds);
+            _cpuThreshold.Value = Math.Clamp(
+                _config.CpuUsageThresholdPercent,
+                ThermalPolicyConfigSanitizer.MinCpuThresholdPercent,
+                ThermalPolicyConfigSanitizer.MaxCpuThresholdPercent);
         }
         finally
         {

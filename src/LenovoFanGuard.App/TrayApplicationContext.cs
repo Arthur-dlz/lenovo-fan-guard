@@ -72,7 +72,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         _store = new JsonConfigStore();
         _config = _store.Load();
-        Sanitize(_config);
+        ThermalPolicyConfigSanitizer.Sanitize(_config);
 
         _transport = new EnergyDrvTransport();
         // 初始 DYTC 档只抓一次：必须在任何 SetLevel(DytcPerformance) 之前。
@@ -158,49 +158,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         catch
         {
             // 同上，best-effort。
-        }
-    }
-
-    private static void Sanitize(ThermalPolicyConfig config)
-    {
-        if (!Enum.IsDefined(typeof(ThermalMode), config.Mode))
-        {
-            config.Mode = ThermalMode.Auto;
-        }
-
-        if (config.HighThresholdCelsius is < 75 or > 80)
-        {
-            config.HighThresholdCelsius = 75;
-        }
-
-        if (config.LowThresholdCelsius is < 60 or > 65)
-        {
-            config.LowThresholdCelsius = 60;
-        }
-
-        if (config.LowThresholdCelsius >= config.HighThresholdCelsius)
-        {
-            config.LowThresholdCelsius = config.HighThresholdCelsius - 1;
-        }
-
-        if (config.HighDwellSeconds is < 1 or > 60)
-        {
-            config.HighDwellSeconds = 3;
-        }
-
-        if (config.LowDwellSeconds is < 1 or > 60)
-        {
-            config.LowDwellSeconds = 5;
-        }
-
-        if (config.ForceMaxTimeout < TimeSpan.FromHours(2) || config.ForceMaxTimeout > TimeSpan.FromHours(4))
-        {
-            config.ForceMaxTimeout = TimeSpan.FromHours(3);
-        }
-
-        if (config.CpuUsageThresholdPercent is < 1 or > 100)
-        {
-            config.CpuUsageThresholdPercent = 85;
         }
     }
 
@@ -814,12 +771,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
     }
 
     /// <summary>
-    /// 仪表盘阈值变更回调：先按与启动相同的规则 Sanitize（含范围钳制与低&lt;高），
+    /// 仪表盘阈值变更回调：先按与启动相同的规则 ThermalPolicyConfigSanitizer.Sanitize（含范围钳制与低&lt;高），
     /// 再清空策略累计让新阈值下一拍立即生效，最后持久化；返回是否保存成功。
     /// </summary>
     private bool OnDashboardConfigChanged()
     {
-        Sanitize(_config);
+        ThermalPolicyConfigSanitizer.Sanitize(_config);
         _policy.Reset();
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
         UpdateMenuState();
