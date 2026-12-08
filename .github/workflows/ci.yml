@@ -38,9 +38,19 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Compute version from tag
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+') {
+            throw "tag '$env:GITHUB_REF_NAME' 不是 vX.Y.Z 形式，无法生成版本号"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          Write-Host "publish version: $version"
       - name: Publish single-file win-x64
         # LibreHardwareMonitorLib 带 win-x64 原生库：必须 IncludeNativeLibrariesForSelfExtract，
         # 且 PublishTrimmed=false（LHM 反射/COM 不能被裁剪）；去掉 pdb 保证单文件断言稳定。
+        # -p:Version 用 tag 版本覆盖默认 1.0.0，产物文件属性可追溯。
         run: >
           dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj
           -c Release -r win-x64 --self-contained true
@@ -49,6 +59,7 @@ jobs:
           -p:PublishTrimmed=false
           -p:DebugType=None
           -p:DebugSymbols=false
+          -p:Version=${{ env.VERSION }}
           -o out/win-x64
       - name: Assert single exe
         shell: pwsh

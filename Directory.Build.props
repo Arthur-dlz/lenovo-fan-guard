@@ -5,5 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- 默认版本基线；CI 打 v* tag 时用 -p:Version=<tag 去掉 v> 覆盖，
+         保证 Release 产物文件属性可区分版本。 -->
+    <VersionPrefix>1.0.0</VersionPrefix>
   </PropertyGroup>
 </Project>
