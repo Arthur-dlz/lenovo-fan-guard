@@ -1,15 +1,130 @@
 namespace LenovoFanGuard.Core.Telemetry;
 
 /// <summary>
-/// LibreHardwareMonitorLib 遥测骨架（需管理员权限）。真硬件接入在 t5：
-/// 当前 <see cref="TryRead"/> 始终返回 false，由 <see cref="FallbackTelemetryProvider"/>
-/// 切到 GetSystemTimes CPU 占用率兜底。
+/// LibreHardwareMonitorLib 遥测（需管理员权限）。经 <see cref="ILibreHardwareProbe"/> seam 读取
+/// 传感器并映射为统一快照；无可用数据或任何异常时返回 false，由
+/// <see cref="FallbackTelemetryProvider"/> 切到 GetSystemTimes 占用率兜底。
 /// </summary>
-public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider
+public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDisposable
 {
+    private readonly ILibreHardwareProbe _probe;
+    private bool _disposed;
+
+    public LibreHardwareTelemetryProvider() : this(new LibreHardwareProbe())
+    {
+    }
+
+    public LibreHardwareTelemetryProvider(ILibreHardwareProbe probe)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        _probe = probe;
+    }
+
     public bool TryRead(out TelemetrySnapshot snapshot)
     {
         snapshot = default!;
-        return false;
+        if (_disposed)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!_probe.TryRead(out var readings))
+            {
+                return false;
+            }
+
+            double? packageTemperature = null;
+            double? coreMaxSensor = null;
+            double? perCoreMax = null;
+            double? packagePower = null;
+            double? cpuTotalLoad = null;
+            var throttling = false;
+
+            foreach (var reading in readings)
+            {
+                switch (reading.Kind)
+                {
+                    case LibreHardwareSensorKind.Temperature:
+                        if (Contains(reading.Name, "CPU Package"))
+                        {
+                            packageTemperature ??= reading.Value;
+                        }
+                        else if (Contains(reading.Name, "Core Max"))
+                        {
+                            coreMaxSensor ??= reading.Value;
+                        }
+                        else if (Contains(reading.Name, "CPU Core #")
+                                 && !Contains(reading.Name, "Distance")
+                                 && !Contains(reading.Name, "Average")
+                                 && reading.Value is { } coreValue
+                                 && (perCoreMax is null || coreValue > perCoreMax.Value))
+                        {
+                            perCoreMax = coreValue;
+                        }
+
+                        break;
+
+                    case LibreHardwareSensorKind.Power:
+                        if (Contains(reading.Name, "CPU Package"))
+                        {
+                            packagePower ??= reading.Value;
+                        }
+
+                        break;
+
+                    case LibreHardwareSensorKind.Load:
+                        if (Contains(reading.Name, "CPU Total"))
+                        {
+                            cpuTotalLoad ??= reading.Value;
+                        }
+
+                        break;
+                }
+
+                // LHM 没有通用 CPU 降频传感器；仅在名字含 Throttling 且值 > 0 时置真，
+                // 否则保持 false（真实降频状态记为 notCovered，不推断）。
+                if (reading.Value is > 0 && Contains(reading.Name, "Throttling"))
+                {
+                    throttling = true;
+                }
+            }
+
+            var maxCoreTemperature = coreMaxSensor ?? perCoreMax;
+            if (packageTemperature is null && maxCoreTemperature is null
+                && packagePower is null && cpuTotalLoad is null)
+            {
+                return false;
+            }
+
+            snapshot = new TelemetrySnapshot(
+                packageTemperature,
+                maxCoreTemperature,
+                packagePower,
+                cpuTotalLoad,
+                throttling,
+                TelemetrySource.LibreHardwareMonitor);
+            return true;
+        }
+        catch
+        {
+            snapshot = default!;
+            return false;
+        }
     }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _probe.Dispose();
+    }
+
+    private static bool Contains(string name, string token)
+        => name.Contains(token, StringComparison.OrdinalIgnoreCase);
 }

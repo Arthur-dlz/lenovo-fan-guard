@@ -261,21 +261,4 @@ public sealed class TelemetryTests
 
         Assert.False(provider.TryRead(out _));
     }
-
-    // --- LibreHardwareTelemetryProvider ---
-
-    [Fact]
-    public void LibreHardware_ReturnsFalse_WithoutThrowing()
-    {
-        var provider = new LibreHardwareTelemetryProvider();
-
-        var exception = Record.Exception(() =>
-        {
-            var ok = provider.TryRead(out var snapshot);
-            Assert.False(ok);
-            Assert.Null(snapshot);
-        });
-
-        Assert.Null(exception);
-    }
 }
