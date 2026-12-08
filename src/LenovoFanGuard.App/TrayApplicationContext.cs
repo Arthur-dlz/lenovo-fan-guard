@@ -619,29 +619,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         var form = new BlackoutScreenForm();
-        try
-        {
-            form.Show();
-        }
-        catch (Exception ex)
-        {
-            try
-            {
-                if (temporarySleepGuard)
-                {
-                    _sleepGuard.Disable();
-                }
-            }
-            catch
-            {
-                // 清理失败不掩盖主错误。
-            }
-
-            form.Dispose();
-            ShowBalloon("纯黑护屏启动失败", ex.Message, ToolTipIcon.Error);
-            return;
-        }
-
+        // 先登记与订阅、再 Show：Show/OnShown 会泵消息，窗体可能在 Show 期间就关闭，
+        // 若 FormClosed 在订阅前触发，临时 ES_DISPLAY_REQUIRED 护盾会泄漏。
         _blackout = form;
         _blackoutTemporarySleepGuard = temporarySleepGuard;
         form.FormClosed += (_, _) =>
@@ -662,6 +641,32 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
             UpdateMenuState();
         };
+
+        try
+        {
+            form.Show();
+        }
+        catch (Exception ex)
+        {
+            _blackout = null;
+            _blackoutTemporarySleepGuard = false;
+            try
+            {
+                if (temporarySleepGuard)
+                {
+                    _sleepGuard.Disable();
+                }
+            }
+            catch
+            {
+                // 清理失败不掩盖主错误。
+            }
+
+            form.Dispose();
+            ShowBalloon("纯黑护屏启动失败", ex.Message, ToolTipIcon.Error);
+            return;
+        }
+
         UpdateMenuState();
     }
 
