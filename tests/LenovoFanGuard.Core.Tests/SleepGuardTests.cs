@@ -1,0 +1,162 @@
+using LenovoFanGuard.Core.Power;
+using Xunit;
+
+namespace LenovoFanGuard.Core.Tests;
+
+/// <summary>
+/// ExecutionStateSleepGuard 契约：flags 组合、幂等、释放与 Dispose best-effort。
+/// 使用 RecordingExecutionStateApi，不调用真实 SetThreadExecutionState。
+/// </summary>
+public sealed class SleepGuardTests
+{
+    private const uint EsContinuous = 0x80000000;
+    private const uint EsSystemRequired = 0x00000001;
+    private const uint EsDisplayRequired = 0x00000002;
+    private const uint KeepAwake = 0x80000003;
+    private const uint Release = 0x80000000;
+
+    private sealed class RecordingExecutionStateApi : IExecutionStateApi
+    {
+        public List<uint> Calls { get; } = new();
+
+        public bool ThrowOnRelease { get; set; }
+
+        public void SetExecutionState(uint flags)
+        {
+            if (ThrowOnRelease && flags == ExecutionStateFlags.Release)
+            {
+                throw new InvalidOperationException("simulated release failure");
+            }
+
+            Calls.Add(flags);
+        }
+    }
+
+    [Fact]
+    public void Enable_UsesContinuousSystemRequiredDisplayFlags()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+
+        guard.Enable();
+
+        Assert.True(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake }, api.Calls);
+        Assert.Equal(KeepAwake, ExecutionStateFlags.KeepAwake);
+        Assert.Equal(EsContinuous | EsSystemRequired | EsDisplayRequired, ExecutionStateFlags.KeepAwake);
+        Assert.Equal(Release, ExecutionStateFlags.Release);
+    }
+
+    [Fact]
+    public void Enable_IsIdempotent_OnlyCallsApiOnce()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+
+        guard.Enable();
+        guard.Enable();
+
+        Assert.True(guard.IsActive);
+        Assert.Single(api.Calls);
+        Assert.Equal(KeepAwake, api.Calls[0]);
+    }
+
+    [Fact]
+    public void Disable_UsesContinuousReleaseFlag_AndClearsActive()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+
+        guard.Disable();
+
+        Assert.False(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake, Release }, api.Calls);
+        Assert.Equal(EsContinuous, api.Calls[^1]);
+    }
+
+    [Fact]
+    public void Disable_WhenNotActive_DoesNotCallApi()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+
+        guard.Disable();
+
+        Assert.False(guard.IsActive);
+        Assert.Empty(api.Calls);
+    }
+
+    [Fact]
+    public void Dispose_WhenActive_ReleasesOnce()
+    {
+        var api = new RecordingExecutionStateApi();
+        var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+
+        guard.Dispose();
+
+        Assert.False(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake, Release }, api.Calls);
+    }
+
+    [Fact]
+    public void Dispose_WhenInactive_DoesNotCallApi()
+    {
+        var api = new RecordingExecutionStateApi();
+        var guard = new ExecutionStateSleepGuard(api);
+
+        guard.Dispose();
+
+        Assert.False(guard.IsActive);
+        Assert.Empty(api.Calls);
+    }
+
+    [Fact]
+    public void Dispose_IsIdempotent_ReleasesOnce()
+    {
+        var api = new RecordingExecutionStateApi();
+        var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+
+        guard.Dispose();
+        guard.Dispose();
+
+        Assert.Equal(new[] { KeepAwake, Release }, api.Calls);
+    }
+
+    [Fact]
+    public void Dispose_WhenReleaseThrows_DoesNotThrow_StaysInactive_AndLaterDisableIsNoOp()
+    {
+        var api = new RecordingExecutionStateApi();
+        var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+        api.ThrowOnRelease = true;
+
+        var exception = Record.Exception(() => guard.Dispose());
+
+        Assert.Null(exception);
+        Assert.False(guard.IsActive);
+        Assert.Single(api.Calls);
+        Assert.Equal(KeepAwake, api.Calls[0]);
+
+        guard.Disable();
+
+        Assert.Single(api.Calls);
+        Assert.Equal(KeepAwake, api.Calls[0]);
+    }
+
+    [Fact]
+    public void AfterDispose_EnableThrowsObjectDisposed_AndDisableIsNoOp()
+    {
+        var api = new RecordingExecutionStateApi();
+        var guard = new ExecutionStateSleepGuard(api);
+        guard.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => guard.Enable());
+        var exception = Record.Exception(() => guard.Disable());
+
+        Assert.Null(exception);
+        Assert.Empty(api.Calls);
+    }
+}
