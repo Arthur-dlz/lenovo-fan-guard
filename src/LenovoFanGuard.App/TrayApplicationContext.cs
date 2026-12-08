@@ -44,6 +44,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly Task _telemetryTask;
     private readonly object _snapshotGate = new();
     private readonly object _shutdownGate = new();
+    private readonly bool _hasInitialDytc;
+    private readonly uint _initialDytcMode;
+    private readonly IEnergyDrvTransport _controllerTransport;
 
     private EnergyDrvFanController _controller;
     private TelemetrySnapshot? _latestSnapshot;
@@ -68,7 +71,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         Sanitize(_config);
 
         _transport = new EnergyDrvTransport();
-        _controller = new EnergyDrvFanController(_transport, maxCoolingSafetyTimeout: _config.ForceMaxTimeout);
+        // 初始 DYTC 档只抓一次：必须在任何 SetLevel(DytcPerformance) 之前。
+        // 控制器重建（改安全超时）时若再 GET，会读到我们刚写入的 0x12B001，退出时把
+        // 用户/BIOS 原始档写坏；因此用回放初始档的传输包装喂给控制器。
+        _hasInitialDytc = _transport.TryGetDytcPerformance(out _initialDytcMode);
+        _controllerTransport = new FixedInitialDytcTransport(_transport, _hasInitialDytc, _initialDytcMode);
+        _controller = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: _config.ForceMaxTimeout);
         _lhm = new LibreHardwareTelemetryProvider();
         _telemetry = new FallbackTelemetryProvider(_lhm, new SystemTimesTelemetryProvider());
         _sleepGuard = new ExecutionStateSleepGuard();
@@ -517,7 +525,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         try
         {
-            _controller = new EnergyDrvFanController(_transport, maxCoolingSafetyTimeout: timeout);
+            _controller = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: timeout);
             ApplyModeLevel(_config.Mode);
         }
         catch (Exception ex)
@@ -994,6 +1002,42 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr handle);
+
+    /// <summary>
+    /// 初始 DYTC 档回放包装：<see cref="EnergyDrvFanController"/> 重建（改安全超时）时
+    /// 只回放启动时抓到的初始档，不再向设备 GET，避免把已写入的 0x12B001 误记成初始档
+    /// 并在退出时写坏用户/BIOS 原始档。其余 IOCTL 原样转发。
+    /// </summary>
+    private sealed class FixedInitialDytcTransport : IEnergyDrvTransport
+    {
+        private readonly IEnergyDrvTransport _inner;
+        private readonly bool _hasInitial;
+        private readonly uint _initialMode;
+
+        public FixedInitialDytcTransport(IEnergyDrvTransport inner, bool hasInitial, uint initialMode)
+        {
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            _hasInitial = hasInitial;
+            _initialMode = initialMode;
+        }
+
+        public uint ReadMaxCoolingState() => _inner.ReadMaxCoolingState();
+
+        public void WriteMaxCooling(bool enabled) => _inner.WriteMaxCooling(enabled);
+
+        public uint QueryDytc() => _inner.QueryDytc();
+
+        public bool TryGetDytcPerformance(out uint mode)
+        {
+            // 与 EnergyDrvTransport 的契约一致：读不到时 mode 为 0 且返回 false。
+            mode = _hasInitial ? _initialMode : 0u;
+            return _hasInitial;
+        }
+
+        public void SetDytcPerformance(uint mode) => _inner.SetDytcPerformance(mode);
+
+        public void RestoreDytcPerformance(uint initialMode) => _inner.RestoreDytcPerformance(initialMode);
+    }
 
     /// <summary>仪表盘：只读展示遥测/模式/档位，1s 自刷新。</summary>
     private sealed class DashboardForm : Form
