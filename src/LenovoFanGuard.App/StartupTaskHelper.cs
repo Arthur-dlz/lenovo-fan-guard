@@ -135,9 +135,23 @@ internal static class StartupTaskHelper
     /// <summary>无 shell 启动 schtasks；失败/超时返回 null，不抛异常。</summary>
     private static (int ExitCode, string StdOut, string StdErr)? Execute(params string[] arguments)
     {
+        // CreateProcess 的裸名搜索序包含应用目录与当前目录（排在 System32 之前），
+        // 而本进程恒以管理员令牌运行；必须用 System32 绝对路径，避免同名 exe 劫持提权。
+        var systemDirectory = Environment.SystemDirectory;
+        if (string.IsNullOrWhiteSpace(systemDirectory))
+        {
+            return null;
+        }
+
+        var schtasksPath = Path.Combine(systemDirectory, "schtasks.exe");
+        if (!File.Exists(schtasksPath))
+        {
+            return null;
+        }
+
         var startInfo = new ProcessStartInfo
         {
-            FileName = "schtasks.exe",
+            FileName = schtasksPath,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
