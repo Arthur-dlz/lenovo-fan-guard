@@ -1,0 +1,438 @@
+using System.ComponentModel;
+using System.IO;
+using LenovoFanGuard.Core.Hardware;
+using LenovoFanGuard.Core.Power;
+using LenovoFanGuard.Core.Telemetry;
+
+namespace LenovoFanGuard.Cli;
+
+/// <summary>
+/// 实机验证工具命令集：遥测、三级档位、强冷/DYTC 续保、EC 翻转与挂机护航。
+/// 所有写档命令 try/finally 兜底 RestoreDefault，命令时长均设上限防止 24×7 死锁 100%。
+/// 退出码：0 成功 / 2 用法错误 / 3 notCovered（设备缺失、无权限、Win32 失败）/ 1 意外。
+/// </summary>
+internal static class CliCommands
+{
+    private const int UsageExitCode = 2;
+    private const int NotCoveredExitCode = 3;
+
+    public static int Run(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        {
+            PrintUsage();
+            return 0;
+        }
+
+        var command = args[0].ToLowerInvariant();
+        Dictionary<string, string?> options;
+        try
+        {
+            options = ParseOptions(args.Skip(1).ToArray());
+        }
+        catch (FormatException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            PrintUsage();
+            return UsageExitCode;
+        }
+
+        return command switch
+        {
+            "telemetry" => RunTelemetry(options),
+            "levels" => RunLevels(options),
+            "max" => RunMax(options),
+            "dytc" => RunDytc(options),
+            "dytc-query" => RunDytcQuery(),
+            "dytc-get" => RunDytcGet(),
+            "dytc-set" => RunDytcSet(),
+            "maxcool-read" => RunMaxCoolingRead(),
+            "flip" => RunFlip(),
+            "sleepguard" => RunSleepGuard(options),
+            _ => Unknown(command),
+        };
+    }
+
+    private static int RunTelemetry(Dictionary<string, string?> options)
+    {
+        if (!TryGetBoundedInt(options, "samples", 1, 1, 60, out var samples))
+        {
+            return UsageExitCode;
+        }
+
+        return Execute(() =>
+        {
+            using var lhm = new LibreHardwareTelemetryProvider();
+            var provider = new FallbackTelemetryProvider(lhm, new SystemTimesTelemetryProvider());
+            var anySuccess = false;
+
+            for (var i = 0; i < samples; i++)
+            {
+                if (i > 0)
+                {
+                    Thread.Sleep(1000);
+                }
+
+                if (provider.TryRead(out var snapshot))
+                {
+                    anySuccess = true;
+                    Console.WriteLine(
+                        $"source={snapshot.Source} packageTemp={Format(snapshot.CpuPackageTemperatureCelsius)} " +
+                        $"coreMax={Format(snapshot.MaxCoreTemperatureCelsius)} power={Format(snapshot.PackagePowerWatts)} " +
+                        $"usage={Format(snapshot.CpuUsagePercent)} throttling={snapshot.IsThermalThrottling}");
+                }
+                else
+                {
+                    Console.WriteLine("source=unavailable notCovered（首读为采样基线或传感器不可用）");
+                }
+            }
+
+            return anySuccess ? 0 : NotCoveredExitCode;
+        });
+    }
+
+    private static int RunLevels(Dictionary<string, string?> options)
+    {
+        if (!TryGetBoundedInt(options, "hold-seconds", 2, 1, 60, out var holdSeconds))
+        {
+            return UsageExitCode;
+        }
+
+        return Execute(() =>
+        {
+            var controller = new EnergyDrvFanController();
+            try
+            {
+                var sequence = new[]
+                {
+                    FanLevel.EcAuto, FanLevel.DytcPerformance, FanLevel.MaxCooling, FanLevel.EcAuto,
+                };
+                foreach (var level in sequence)
+                {
+                    controller.SetLevel(level);
+                    Console.WriteLine($"set={level} current={controller.CurrentLevel}");
+                    TickFor(controller, TimeSpan.FromSeconds(holdSeconds));
+                }
+            }
+            finally
+            {
+                controller.RestoreDefault();
+            }
+
+            return 0;
+        });
+    }
+
+    private static int RunMax(Dictionary<string, string?> options)
+    {
+        if (!TryGetBoundedInt(options, "seconds", 15, 1, 300, out var seconds))
+        {
+            return UsageExitCode;
+        }
+
+        return Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            var controller = new EnergyDrvFanController(transport);
+            try
+            {
+                controller.SetLevel(FanLevel.MaxCooling);
+                Console.WriteLine(
+                    $"set=MaxCooling safetyTimeout={controller.MaxCoolingSafetyTimeout} " +
+                    $"（CLI 上限 {seconds}s，防止 24×7 死锁 100%）");
+
+                var end = DateTime.UtcNow + TimeSpan.FromSeconds(seconds);
+                var nextRead = DateTime.UtcNow;
+                while (DateTime.UtcNow < end)
+                {
+                    controller.Tick();
+                    if (DateTime.UtcNow >= nextRead)
+                    {
+                        Console.WriteLine($"state={transport.ReadMaxCoolingState()} (133=NORMAL, 3=FAST)");
+                        nextRead = DateTime.UtcNow.AddSeconds(1);
+                    }
+
+                    Thread.Sleep(500);
+                }
+            }
+            finally
+            {
+                controller.RestoreDefault();
+            }
+
+            Console.WriteLine("续保已停止，等待 10s 观察固件自动回落…");
+            Thread.Sleep(TimeSpan.FromSeconds(10));
+            Console.WriteLine($"stateAfterStop={transport.ReadMaxCoolingState()} (133=NORMAL, 3=FAST)");
+            return 0;
+        });
+    }
+
+    private static int RunDytc(Dictionary<string, string?> options)
+    {
+        if (!TryGetBoundedInt(options, "seconds", 35, 1, 300, out var seconds))
+        {
+            return UsageExitCode;
+        }
+
+        return Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            var controller = new EnergyDrvFanController(transport);
+            try
+            {
+                controller.SetLevel(FanLevel.DytcPerformance);
+                Console.WriteLine($"set=DytcPerformance mode=0x{EnergyDrvProtocol.DytcPerformanceMode:X}");
+
+                var end = DateTime.UtcNow + TimeSpan.FromSeconds(seconds);
+                var nextRead = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < end)
+                {
+                    controller.Tick();
+                    if (DateTime.UtcNow >= nextRead)
+                    {
+                        Console.WriteLine(transport.TryGetDytcPerformance(out var mode)
+                            ? $"dytcGet=0x{mode:X}"
+                            : "dytcGet=unavailable");
+                        nextRead = DateTime.UtcNow.AddSeconds(5);
+                    }
+
+                    Thread.Sleep(500);
+                }
+            }
+            finally
+            {
+                controller.RestoreDefault();
+            }
+
+            return 0;
+        });
+    }
+
+    private static int RunDytcQuery()
+        => Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            Console.WriteLine($"dytcQuery=0x{transport.QueryDytc():X} (实测应返回 0x{EnergyDrvProtocol.DytcQueryResult:X})");
+            return 0;
+        });
+
+    private static int RunDytcGet()
+        => Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            Console.WriteLine(transport.TryGetDytcPerformance(out var mode)
+                ? $"dytcGet=0x{mode:X}"
+                : "dytcGet=unavailable");
+            return 0;
+        });
+
+    private static int RunDytcSet()
+        => Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            var hasInitial = transport.TryGetDytcPerformance(out var initial);
+            Console.WriteLine(hasInitial ? $"initial=0x{initial:X}" : "initial=unavailable");
+
+            transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
+            Console.WriteLine($"set=0x{EnergyDrvProtocol.DytcPerformanceMode:X}");
+
+            if (hasInitial)
+            {
+                transport.RestoreDytcPerformance(initial);
+                Console.WriteLine($"restored=0x{initial:X}");
+            }
+            else
+            {
+                Console.WriteLine("initial 读不到，不写任何 DYTC 回写值");
+            }
+
+            return 0;
+        });
+
+    private static int RunMaxCoolingRead()
+        => Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            Console.WriteLine($"maxCoolingState={transport.ReadMaxCoolingState()} (133=NORMAL, 3=FAST)");
+            return 0;
+        });
+
+    private static int RunFlip()
+        => Execute(() =>
+        {
+            var transport = new EnergyDrvTransport();
+            try
+            {
+                transport.WriteMaxCooling(true);
+                Thread.Sleep(200);
+                Console.WriteLine($"afterFast200ms={transport.ReadMaxCoolingState()} (期望 3=FAST)");
+
+                transport.WriteMaxCooling(false);
+                Thread.Sleep(200);
+                Console.WriteLine($"afterNormal200ms={transport.ReadMaxCoolingState()} (期望 133=NORMAL)");
+            }
+            finally
+            {
+                transport.WriteMaxCooling(false);
+            }
+
+            return 0;
+        });
+
+    private static int RunSleepGuard(Dictionary<string, string?> options)
+    {
+        if (!TryGetBoundedInt(options, "minutes", 6, 1, 30, out var minutes))
+        {
+            return UsageExitCode;
+        }
+
+        return Execute(() =>
+        {
+            using var guard = new ExecutionStateSleepGuard();
+            guard.Enable();
+            Console.WriteLine(
+                "sleepGuard=enabled flags=ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED " +
+                $"hold={minutes}min");
+            Console.WriteLine(
+                "Event 506 核查（需息屏 5+ 分钟后人工执行）：" +
+                "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Kernel-Power';Id=506}");
+            Thread.Sleep(TimeSpan.FromMinutes(minutes));
+            Console.WriteLine("sleepGuard=releasing");
+            return 0;
+        });
+    }
+
+    private static int Execute(Func<int> action)
+    {
+        try
+        {
+            return action();
+        }
+        catch (Win32Exception ex)
+        {
+            Console.WriteLine($"notCovered: Win32 失败（设备缺失/无权限）：{ex.Message}");
+            return NotCoveredExitCode;
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"notCovered: IO 失败：{ex.Message}");
+            return NotCoveredExitCode;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine($"notCovered: 权限不足：{ex.Message}");
+            return NotCoveredExitCode;
+        }
+        catch (DllNotFoundException ex)
+        {
+            Console.WriteLine($"notCovered: 系统 API 不可用：{ex.Message}");
+            return NotCoveredExitCode;
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            Console.WriteLine($"notCovered: 系统 API 入口缺失：{ex.Message}");
+            return NotCoveredExitCode;
+        }
+        catch (PlatformNotSupportedException ex)
+        {
+            Console.WriteLine($"notCovered: 平台不支持：{ex.Message}");
+            return NotCoveredExitCode;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"error: {ex}");
+            return 1;
+        }
+    }
+
+    private static void TickFor(EnergyDrvFanController controller, TimeSpan duration)
+    {
+        var end = DateTime.UtcNow + duration;
+        while (DateTime.UtcNow < end)
+        {
+            controller.Tick();
+            Thread.Sleep(500);
+        }
+    }
+
+    private static string Format(double? value) => value?.ToString("0.0") ?? "n/a";
+
+    private static bool TryGetBoundedInt(
+        Dictionary<string, string?> options,
+        string name,
+        int defaultValue,
+        int min,
+        int max,
+        out int value)
+    {
+        value = defaultValue;
+        if (!options.TryGetValue(name, out var raw) || raw is null)
+        {
+            return true;
+        }
+
+        if (!int.TryParse(raw, out var parsed) || parsed < min || parsed > max)
+        {
+            Console.Error.WriteLine($"--{name} 必须是 {min}..{max} 的整数（收到 '{raw}'）。");
+            return false;
+        }
+
+        value = parsed;
+        return true;
+    }
+
+    private static Dictionary<string, string?> ParseOptions(string[] args)
+    {
+        var options = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (!arg.StartsWith("--", StringComparison.Ordinal))
+            {
+                throw new FormatException($"未知参数 '{arg}'（选项必须以 -- 开头）。");
+            }
+
+            var name = arg[2..];
+            string? value = null;
+            if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            {
+                value = args[++i];
+            }
+
+            options[name] = value;
+        }
+
+        return options;
+    }
+
+    private static int Unknown(string command)
+    {
+        Console.Error.WriteLine($"未知命令 '{command}'。");
+        PrintUsage();
+        return UsageExitCode;
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine(
+            """
+            LenovoFanGuard CLI — 实机验证工具（Phase 2）
+
+            Usage: LenovoFanGuard.Cli <command> [options]
+
+            Commands:
+              telemetry   [--samples 1..60]        读 LHM 温度/功耗/占用（无管理员时降级 GetSystemTimes）
+              levels      [--hold-seconds 1..60]   依次切换 EcAuto→DytcPerformance→MaxCooling→EcAuto
+              max         [--seconds 1..300]       强冷 + 8.95s 续保，停止后续保观察自动回落
+              dytc        [--seconds 1..300]       DYTC 性能档 + 30s 续保
+              dytc-query                           DYTC Query（实测应返回 0x50000101）
+              dytc-get                             DYTC GET 原始档位
+              dytc-set                             写 0x0012B001 后 best-effort 回写初始档
+              maxcool-read                         读强冷状态（133=NORMAL, 3=FAST）
+              flip                                 FAST→200ms→读→NORMAL→200ms→读
+              sleepguard  [--minutes 1..30]        挂机护航 Enable 后等待，Dispose 释放
+
+            Exit codes: 0 success, 2 usage, 3 notCovered (device/permission/Win32), 1 unexpected.
+            """);
+    }
+}
