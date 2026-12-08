@@ -202,6 +202,21 @@ public sealed class SleepGuardTests
         Assert.Equal(new[] { KeepAwake }, api.Calls);
     }
 
+    [Fact]
+    public void Enable_AfterDisable_ReenablesAndCallsKeepAwakeAgain()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+
+        // 托盘反复开关护航：Disable 后再 Enable 必须重新下 KeepAwake，且状态回到活跃。
+        guard.Enable();
+        guard.Disable();
+        guard.Enable();
+
+        Assert.True(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake, Release, KeepAwake }, api.Calls);
+    }
+
     /// <summary>
     /// 在确定性的新托管线程上执行 action 并捕获异常。
     /// 注意：xUnit 2.9 下 Task.Run 委托实测可能复用当前托管线程（test=7/worker=7），
