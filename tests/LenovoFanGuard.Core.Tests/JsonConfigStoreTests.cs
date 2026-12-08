@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using LenovoFanGuard.Core.Control;
 using LenovoFanGuard.Core.Persistence;
@@ -243,5 +244,64 @@ public sealed class JsonConfigStoreTests : IDisposable
     public void Save_NullConfig_ThrowsArgumentNullException()
     {
         Assert.Throws<ArgumentNullException>(() => NewStore().Save(null!));
+    }
+
+    [Fact]
+    public void Save_JsonKeysMatchThermalPolicyConfigPublicSettableProperties()
+    {
+        var store = NewStore();
+
+        store.Save(new ThermalPolicyConfig());
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(ConfigPath));
+        var savedKeys = doc.RootElement.EnumerateObject()
+            .Select(p => p.Name)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToArray();
+        var configKeys = typeof(ThermalPolicyConfig)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.GetMethod?.IsPublic == true && p.SetMethod?.IsPublic == true)
+            .Select(p => p.Name)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToArray();
+
+        // 新增配置项若忘写/多写会直接红：锁 Save 键集合与 ThermalPolicyConfig 可写属性一致。
+        Assert.Equal(configKeys, savedKeys);
+    }
+
+    [Theory]
+    [InlineData("""{"Mode":"Bogus"}""")]
+    [InlineData("""{"HighThresholdCelsius":"hot"}""")]
+    [InlineData("""{"ForceMaxTimeout":"not-a-timespan"}""")]
+    [InlineData("""{"SleepGuardEnabled":123}""")]
+    public void Load_SemanticallyInvalidJson_ReturnsDefaults_AndKeepsOriginal(string content)
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(ConfigPath, content);
+
+        var cfg = NewStore().Load();
+
+        // 语义损坏（非法枚举/错类型/坏 TimeSpan/错 bool）与语法损坏同口径：回默认、不删不改原文件。
+        AssertDefaults(cfg);
+        Assert.True(File.Exists(ConfigPath));
+        Assert.Equal(content, File.ReadAllText(ConfigPath));
+    }
+
+    [Fact]
+    public void Load_FileLockedExclusively_ReturnsDefaults_AndKeepsOriginal()
+    {
+        var content = """{"HighThresholdCelsius":78}""";
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(ConfigPath, content);
+
+        // FileShare.None 阻断他人读取（Windows 共享语义，同进程也生效）：覆盖 Load 的 IOException 分支。
+        using (new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var cfg = NewStore().Load();
+
+            AssertDefaults(cfg);
+        }
+
+        Assert.Equal(content, File.ReadAllText(ConfigPath));
     }
 }
