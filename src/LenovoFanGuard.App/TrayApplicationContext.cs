@@ -837,8 +837,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
         }
 
-        var rounded = temperature is { } value ? (int)Math.Round(value) : int.MinValue;
         var band = TemperatureBandClassifier.Classify(temperature);
+        var rounded = band == TemperatureBand.Unknown ? int.MinValue : (int)Math.Round(temperature!.Value);
         var bucket = (int)band;
 
         if (rounded != _iconTemperature || bucket != _iconBucket)
@@ -853,7 +853,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         var text = $"LenovoFanGuard · {LevelText(_controller.CurrentLevel)} · " +
-                   (temperature is { } celsius ? $"{celsius:0}°C" : "温度不可用");
+                   (band != TemperatureBand.Unknown ? $"{temperature!.Value:0}°C" : "温度不可用");
         _notifyIcon.Text = text.Length > 63 ? text[..63] : text;
     }
 
@@ -917,8 +917,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             using var brush = new SolidBrush(color);
             graphics.FillEllipse(brush, 1, 1, 30, 30);
 
-            var label = temperature is { } value ? ((int)Math.Round(value)).ToString() : "--";
-            using var font = new Font("Segoe UI", temperature is null ? 10f : 12f, FontStyle.Bold, GraphicsUnit.Pixel);
+            var label = band == TemperatureBand.Unknown
+                ? "--"
+                : ((int)Math.Round(temperature!.Value)).ToString();
+            using var font = new Font("Segoe UI", band == TemperatureBand.Unknown ? 10f : 12f, FontStyle.Bold, GraphicsUnit.Pixel);
             using var textBrush = new SolidBrush(Color.Black);
             var size = graphics.MeasureString(label, font);
             graphics.DrawString(label, font, textBrush, (32 - size.Width) / 2, (32 - size.Height) / 2);
