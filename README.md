@@ -23,11 +23,14 @@ v1.0 应用层已落地：
 
 ### 已知缺口（如实标注，不宣称已完成）
 
-- 蓝图 §2 目录树中的 `ThermalPolicyEngine.cs` / `ThermalPolicyEngineTests.cs` **尚未落地**（原 t1 未完成）。
-  当前自动温控迟滞由 `src/LenovoFanGuard.Core/Control/AutoThermalPolicy.cs` 实现
-  （75/60°C 阈值、3/5s 迟滞、温度缺失时按 CPU 占用兜底），对应测试见
-  `tests/LenovoFanGuard.Core.Tests/AutoThermalPolicyTests.cs`。本文档不宣称完整 ThermalPolicyEngine 状态机已实现。
-- S0 的 Event 506「息屏 5+ 分钟零事件」长时验证仍待补（见 `docs/HARDWARE-PROTOCOL.md`）。
+- 蓝图 §2 目录树中的 `ThermalPolicyEngine` **已落地并有单测**（`src/LenovoFanGuard.Core/Control/ThermalPolicyEngine.cs`，
+  三级状态机 + ForceMax 限时窗口，t1 收口）；但托盘**尚未接线**：App 仍直接用
+  `AutoThermalPolicy` + `EnergyDrvFanController`（75/60°C 阈值、3/5s 迟滞、温度缺失按 CPU 占用兜底），
+  两条路径语义一致，状态机收编留待后续。本文档不宣称托盘已跑在 `ThermalPolicyEngine` 上。
+- S0 的 Event 506：挂机护航持旗窗口（约 8 分钟）内计数为 0，但「息屏 5+ 分钟」对照实验
+  仍未做（见 `docs/t5-实机验证记录.md`、`docs/HARDWARE-PROTOCOL.md` §4）。
+- 实机观察到强冷停止续保后固件未按文档「约 9 秒自动回落」（本机基线即 FAST，10s/30s/54s
+  复查仍为 FAST），原因待查，不宣称回落已验证（见 `docs/t5-实机验证记录.md`）。
 - 托盘/护屏/仪表盘/计划任务等 UI 行为目前以构建 + 评审 + 实机人工冒烟收口，无自动化 UI 测试。
 
 ## 快速上手
@@ -48,8 +51,10 @@ dotnet build LenovoFanGuard.sln -c Release
 dotnet test LenovoFanGuard.sln -c Release --no-build
 ```
 
-测试工程目前只有 `tests/LenovoFanGuard.Core.Tests`（111 个用例），App/CLI 还没有测试项目，
-因此 `dotnet test LenovoFanGuard.sln` 的实际覆盖是 Core 层；这与 CI 的 Test 步骤口径一致。
+测试工程只有 `tests/LenovoFanGuard.Core.Tests` 一个（当前 203 个用例，2026-12-09 实测）；
+它通过 ProjectReference 同时覆盖 CLI 的参数解析与退出码契约（t5 起）。App 的 WinForms 行为
+（托盘/护屏/仪表盘/计划任务）没有自动化 UI 测试，`dotnet test LenovoFanGuard.sln` 的实际覆盖
+是 Core 层 + CLI 解析，与 CI 的 Test 步骤口径一致。
 
 本地发布 win-x64 单文件（产物在 `publish/win-x64`，该目录已在 `.gitignore` 中忽略）：
 
@@ -67,11 +72,34 @@ dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj \
 `LibreHardwareMonitorLib` 读取真实 CPU 温度/功耗需要管理员权限；普通权限下自动降级为
 `GetSystemTimes` CPU 占用率兜底触发。
 
+### 命令行实机验证工具
+
+`src/LenovoFanGuard.Cli` 是面向实机核验的 CLI（不随 Release 发布）：
+
+```bash
+dotnet run --project src/LenovoFanGuard.Cli -- --help
+dotnet run --project src/LenovoFanGuard.Cli -- telemetry --samples 5
+dotnet run --project src/LenovoFanGuard.Cli -- maxcool-read
+dotnet run --project src/LenovoFanGuard.Cli -- dytc-query
+dotnet run --project src/LenovoFanGuard.Cli -- dytc-get
+dotnet run --project src/LenovoFanGuard.Cli -- flip
+dotnet run --project src/LenovoFanGuard.Cli -- max --seconds 30
+dotnet run --project src/LenovoFanGuard.Cli -- dytc --seconds 60
+dotnet run --project src/LenovoFanGuard.Cli -- levels
+dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
+```
+
+- 退出码：`0` 成功 / `2` 用法错误 / `3` notCovered（设备缺失、无权限、Win32 失败）/ `1` 意外。
+- 所有写档命令带 try/finally 与 Ctrl+C/进程退出兜底回写；仍建议一次只跑一条，先看 `--help`。
+- 核查 S0 Event 506 的正确口径：`LogName="System"; ProviderName="Microsoft-Windows-Kernel-Power"; Id=506`。
+  CLI `sleepguard` 内联提示曾把 Provider 名填给 `LogName`（照抄会报参数错误），
+  详见 `docs/t5-实机验证记录.md`。
+
 ## 支持机型
 
 | 机型 | CPU / 系统 | 状态 | 备注 |
 |---|---|---|---|
-| Lenovo V15 G4 IRH (83FU) | i5-13420H / Windows 11 | 实测机型 | EnergyDrv IOCTL、DYTC GET/SET、强冷 8.95s 与 DYTC 30s 保活已实测；S0 Event 506 5+ 分钟长时验证待补 |
+| Lenovo V15 G4 IRH (83FU) | i5-13420H / Windows 11 | 实测机型 | C0/C4 读写、DYTC Query/GET/SET、100–200ms 翻转已实测；8.95s/30s 续保由单测锁常量，实机仅 1s/5s 粒度部分验证；Event 506 持旗 6 分钟零事件但息屏对照 notCovered；固件自动回落异常待查（详见 `docs/t5-实机验证记录.md`） |
 | 其他联想机型 | — | 未验证 | 适配矩阵随 `docs/HARDWARE-PROTOCOL.md` 补充，欢迎社区反馈 |
 
 ## 安全说明
@@ -89,6 +117,7 @@ dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj \
 
 - [任务蓝图](docs/任务蓝图-implementation_plan.md)
 - [实机实测补充约束（优先）](docs/实机实测补充约束-2026-12-06.md)
+- [t5 实机验证记录（EnergyDrv / DYTC / CLI）](docs/t5-实机验证记录.md)
 - [硬件协议](docs/HARDWARE-PROTOCOL.md)
 - [发布验证记录（t9）](docs/t9-发布验证记录.md)
 - [ADR 001：EnergyDrv 而非直写 EC](docs/ADR/001-energy-drv-over-ec.md)

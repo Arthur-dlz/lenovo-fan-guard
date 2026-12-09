@@ -24,7 +24,8 @@ jobs:
         run: dotnet build LenovoFanGuard.sln -c Release --no-restore
       - name: Test
         # 只以退出码判定；不加 logger，避免日志文案本地化差异。
-        # sln 目前只有 Core.Tests 一个测试工程（App/CLI 无测试项目），实际覆盖为 Core 用例。
+        # sln 只有 Core.Tests 一个测试工程，它同时通过 ProjectReference 覆盖 CLI 用法/退出码（t5 起）；
+        # App 的 WinForms 行为（托盘/护屏/仪表盘/计划任务）无自动化 UI 测试。
         run: dotnet test LenovoFanGuard.sln -c Release --no-build
 
   publish:
