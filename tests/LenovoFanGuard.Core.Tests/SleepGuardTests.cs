@@ -108,6 +108,28 @@ public sealed class SleepGuardTests
     }
 
     [Fact]
+    public void Disable_WhenApiThrows_PropagatesAndStaysActive_ThenRetryReleases()
+    {
+        var api = new RecordingExecutionStateApi();
+        using var guard = new ExecutionStateSleepGuard(api);
+        guard.Enable();
+        api.ThrowOnRelease = true;
+
+        // 与 Dispose 的 best-effort 不同（异常不抛、直接 inactive）：Disable 是显式释放路径，
+        // 失败必须让调用方知道，并保持 active 以便重试。异常在记录 Release 之前抛出，
+        // 调用记录里不应出现 Release。
+        Assert.Throws<InvalidOperationException>(() => guard.Disable());
+        Assert.True(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake }, api.Calls);
+
+        api.ThrowOnRelease = false;
+        guard.Disable();
+
+        Assert.False(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake, Release }, api.Calls);
+    }
+
+    [Fact]
     public void Dispose_WhenActive_ReleasesOnce()
     {
         var api = new RecordingExecutionStateApi();
