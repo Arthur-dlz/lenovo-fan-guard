@@ -29,13 +29,15 @@ public sealed class JsonConfigStoreTests : IDisposable
 
     private static void AssertDefaults(ThermalPolicyConfig cfg)
     {
+        // 数值默认与清洗器常量同源：AssertDefaults 被缺省/语法损坏/语义损坏/文件锁四处调用，
+        // 改这里一处即锁四处，持久化默认值与 Control 层默认值不会再各写一份字面量而悄悄漂移。
         Assert.Equal(ThermalMode.Auto, cfg.Mode);
-        Assert.Equal(75, cfg.HighThresholdCelsius);
-        Assert.Equal(60, cfg.LowThresholdCelsius);
-        Assert.Equal(3, cfg.HighDwellSeconds);
-        Assert.Equal(5, cfg.LowDwellSeconds);
-        Assert.Equal(TimeSpan.FromHours(3), cfg.ForceMaxTimeout);
-        Assert.Equal(85, cfg.CpuUsageThresholdPercent);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultHighThresholdCelsius, cfg.HighThresholdCelsius);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultLowThresholdCelsius, cfg.LowThresholdCelsius);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultHighDwellSeconds, cfg.HighDwellSeconds);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultLowDwellSeconds, cfg.LowDwellSeconds);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout, cfg.ForceMaxTimeout);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultCpuThresholdPercent, cfg.CpuUsageThresholdPercent);
         Assert.False(cfg.SleepGuardEnabled);
         Assert.False(cfg.BlackoutScreenEnabled);
     }
@@ -137,21 +139,25 @@ public sealed class JsonConfigStoreTests : IDisposable
 
         Assert.Equal(78, cfg.HighThresholdCelsius);
         Assert.Equal(ThermalMode.Auto, cfg.Mode);
-        Assert.Equal(60, cfg.LowThresholdCelsius);
-        Assert.Equal(3, cfg.HighDwellSeconds);
-        Assert.Equal(5, cfg.LowDwellSeconds);
-        Assert.Equal(TimeSpan.FromHours(3), cfg.ForceMaxTimeout);
-        Assert.Equal(85, cfg.CpuUsageThresholdPercent);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultLowThresholdCelsius, cfg.LowThresholdCelsius);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultHighDwellSeconds, cfg.HighDwellSeconds);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultLowDwellSeconds, cfg.LowDwellSeconds);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout, cfg.ForceMaxTimeout);
+        Assert.Equal(ThermalPolicyConfigSanitizer.DefaultCpuThresholdPercent, cfg.CpuUsageThresholdPercent);
         Assert.False(cfg.SleepGuardEnabled);
         Assert.False(cfg.BlackoutScreenEnabled);
     }
 
-    [Fact]
-    public void Save_CreatesDirectory_AndWritesAllNineKeysWithModeAsString()
+    // 本测试是「Mode 落盘文本形态」的唯一承担者：只读 JSON 文本、不做反序列化。
+    [Theory]
+    [InlineData(ThermalMode.Auto)]
+    [InlineData(ThermalMode.ForceMax)]
+    [InlineData(ThermalMode.Normal)]
+    public void Save_CreatesDirectory_AndWritesAllNineKeysWithModeAsString(ThermalMode mode)
     {
         var store = NewStore();
 
-        store.Save(new ThermalPolicyConfig());
+        store.Save(new ThermalPolicyConfig { Mode = mode });
 
         Assert.True(File.Exists(ConfigPath));
         using var doc = JsonDocument.Parse(File.ReadAllText(ConfigPath));
@@ -167,17 +173,23 @@ public sealed class JsonConfigStoreTests : IDisposable
             Assert.True(root.TryGetProperty(key, out _), $"缺少配置键 {key}");
         }
 
+        // 形态锁：落盘文本必须是枚举名（String 而非数字），且与本次保存的模式一致。
         Assert.Equal(JsonValueKind.String, root.GetProperty("Mode").ValueKind);
-        Assert.Equal("Auto", root.GetProperty("Mode").GetString());
+        Assert.Equal(mode.ToString(), root.GetProperty("Mode").GetString());
     }
 
-    [Fact]
-    public void SaveThenLoad_RoundTripsAllNineFields()
+    // 本测试是「反序列化值往返」的唯一承担者：与上面的形态锁同时绿才算三模式读写对称
+    // （写 ForceMax 读回 Auto 这类不对称只有这里的 loaded.Mode 断言能抓到）。
+    [Theory]
+    [InlineData(ThermalMode.Auto)]
+    [InlineData(ThermalMode.ForceMax)]
+    [InlineData(ThermalMode.Normal)]
+    public void SaveThenLoad_RoundTripsAllNineFields(ThermalMode mode)
     {
         var store = NewStore();
         var original = new ThermalPolicyConfig
         {
-            Mode = ThermalMode.ForceMax,
+            Mode = mode,
             HighThresholdCelsius = 79,
             LowThresholdCelsius = 62,
             HighDwellSeconds = 4,
