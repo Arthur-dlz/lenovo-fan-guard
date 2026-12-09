@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Reflection;
 using LenovoFanGuard.Core.Hardware;
 using Xunit;
 
@@ -297,15 +298,34 @@ public sealed class EnergyDrvTransportTests
     }
 
     [Fact]
-    public void ReadMaxCoolingState_RawValuesDecodeThroughTransport()
+    public void DecodeMaxCoolingState_HasFixedPublicStaticSignature()
     {
-        var io = new RecordingEnergyDrvIo { ReturnValue = EnergyDrvProtocol.MaxCoolingStateFast };
+        // 锁定卡面签名 public static MaxCoolingState DecodeMaxCoolingState(uint raw)：
+        // 只锁形态，不锁枚举数值（数值由 DecodeMaxCoolingState_MapsRawValues 与 Theory 覆盖）。
+        var method = typeof(EnergyDrvProtocol).GetMethod(
+            "DecodeMaxCoolingState",
+            BindingFlags.Public | BindingFlags.Static);
+
+        Assert.NotNull(method);
+        Assert.Equal(typeof(MaxCoolingState), method!.ReturnType);
+        var parameters = method.GetParameters();
+        Assert.Single(parameters);
+        Assert.Equal(typeof(uint), parameters[0].ParameterType);
+    }
+
+    [Theory]
+    [InlineData(133u, MaxCoolingState.Normal)] // 实测协议值：133=NORMAL
+    [InlineData(3u, MaxCoolingState.Fast)]     // 实测协议值：3=FAST（强冷）
+    [InlineData(0u, MaxCoolingState.Unknown)]  // EC 翻转未完成的中间值
+    public void ReadMaxCoolingState_RawValuesDecodeThroughTransport(uint raw, MaxCoolingState expected)
+    {
+        var io = new RecordingEnergyDrvIo { ReturnValue = raw };
         IEnergyDrvTransport transport = new EnergyDrvTransport(io);
 
         // 接口读 raw → 协议层解码：锁住枚举与 IEnergyDrvTransport.ReadMaxCoolingState() 的衔接。
         var decoded = EnergyDrvProtocol.DecodeMaxCoolingState(transport.ReadMaxCoolingState());
 
-        Assert.Equal(MaxCoolingState.Fast, decoded);
+        Assert.Equal(expected, decoded);
     }
 
     [Fact]
