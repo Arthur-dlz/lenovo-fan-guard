@@ -5,7 +5,8 @@ namespace LenovoFanGuard.Core.Control;
 
 /// <summary>
 /// Auto 模式温控策略（纯逻辑，逻辑下沉 Core 以便单测）：
-/// 有效温度取 Package/MaxCore 最大值；≥高温阈值累计 high dwell，达阈值且当前非强冷时切强冷；
+/// 有效温度取过滤 NaN/±∞ 后的 Package/MaxCore 最大值（全无效视为无温度）；
+/// ≥高温阈值累计 high dwell，达阈值且当前非强冷时切强冷；
 /// ≤低温阈值累计 low dwell，达阈值且当前强冷时回落 DYTC 性能档；中间区与无信号清零迟滞。
 /// 温度缺失时按 GetSystemTimes CPU 占用率与 <see cref="ThermalPolicyConfig.CpuUsageThresholdPercent"/>
 /// 分高/低（补充约束 §3 无管理员降级）。本类不写配置、不碰 IO、不含定时器。
@@ -74,7 +75,8 @@ public sealed class AutoThermalPolicy
 
     private ThermalSignal Classify(TelemetrySnapshot snapshot)
     {
-        var temperature = EffectiveTemperature(snapshot);
+        // EffectiveTemperatureCelsius 已过滤 NaN/±∞；全无效返回 null，视同「温度不可用」。
+        var temperature = snapshot.EffectiveTemperatureCelsius;
         if (temperature is { } celsius)
         {
             if (celsius >= _config.HighThresholdCelsius)
@@ -92,23 +94,6 @@ public sealed class AutoThermalPolicy
         }
 
         return usage >= _config.CpuUsageThresholdPercent ? ThermalSignal.High : ThermalSignal.Low;
-    }
-
-    private static double? EffectiveTemperature(TelemetrySnapshot snapshot)
-    {
-        var package = snapshot.CpuPackageTemperatureCelsius;
-        var maxCore = snapshot.MaxCoreTemperatureCelsius;
-        if (package is null)
-        {
-            return maxCore;
-        }
-
-        if (maxCore is null)
-        {
-            return package;
-        }
-
-        return Math.Max(package.Value, maxCore.Value);
     }
 
     private enum ThermalSignal

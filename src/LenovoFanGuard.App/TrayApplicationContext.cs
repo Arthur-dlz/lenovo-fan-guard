@@ -815,7 +815,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             if (_latestSnapshot is { } snapshot)
             {
-                temperature = EffectiveTemperature(snapshot);
+                temperature = snapshot.EffectiveTemperatureCelsius;
             }
         }
 
@@ -918,23 +918,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             DestroyIcon(handle);
         }
-    }
-
-    private static double? EffectiveTemperature(TelemetrySnapshot snapshot)
-    {
-        var package = snapshot.CpuPackageTemperatureCelsius;
-        var maxCore = snapshot.MaxCoreTemperatureCelsius;
-        if (package is null)
-        {
-            return maxCore;
-        }
-
-        if (maxCore is null)
-        {
-            return package;
-        }
-
-        return Math.Max(package.Value, maxCore.Value);
     }
 
     private static string LevelText(FanLevel level) => level switch

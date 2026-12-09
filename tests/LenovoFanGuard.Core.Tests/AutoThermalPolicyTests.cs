@@ -149,6 +149,49 @@ public sealed class AutoThermalPolicyTests
     }
 
     [Fact]
+    public void Evaluate_NonFinitePackageWithValidMaxCore_StillTriggersMaxCooling()
+    {
+        var policy = NewPolicy();
+
+        // Package 是 NaN、MaxCore 有效 90：旧实现 Math.Max(NaN, 90)=NaN → 中性，静默不升档；
+        // 有效温度必须过滤非有限值后取到 90。
+        Assert.Equal(
+            FanLevel.MaxCooling,
+            policy.Evaluate(
+                Snapshot(package: double.NaN, maxCore: 90.0),
+                FanLevel.DytcPerformance,
+                3.0));
+    }
+
+    [Fact]
+    public void Evaluate_NonFiniteTemperaturesWithHighCpuUsage_UsesHighDwellThenMax()
+    {
+        var policy = NewPolicy();
+        var unusableTemperature = Snapshot(
+            package: double.NaN,
+            maxCore: double.PositiveInfinity,
+            usage: 95.0);
+
+        // 全无效 = 温度不可用 → 走既有占用率兜底（补充约束 §3），高占用累计 3s 切强冷。
+        Assert.Null(policy.Evaluate(unusableTemperature, FanLevel.DytcPerformance, 2.9));
+        Assert.Equal(
+            FanLevel.MaxCooling,
+            policy.Evaluate(unusableTemperature, FanLevel.DytcPerformance, 0.1));
+    }
+
+    [Fact]
+    public void Evaluate_NonFiniteTemperaturesWithoutCpuUsage_ReturnsNull()
+    {
+        var policy = NewPolicy();
+        var unusableTemperature = Snapshot(
+            package: double.NaN,
+            maxCore: double.PositiveInfinity);
+
+        // 全无效且无占用率兜底信号：温度不可用 → Neutral，不乱升档。
+        Assert.Null(policy.Evaluate(unusableTemperature, FanLevel.DytcPerformance, 10.0));
+    }
+
+    [Fact]
     public void Evaluate_TemperatureExactlyAtHighThreshold_TriggersMax()
     {
         var policy = NewPolicy();

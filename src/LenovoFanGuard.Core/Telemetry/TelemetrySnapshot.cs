@@ -20,4 +20,35 @@ public sealed record TelemetrySnapshot(
     double? PackagePowerWatts,
     double? CpuUsagePercent,
     bool IsThermalThrottling,
-    TelemetrySource Source);
+    TelemetrySource Source)
+{
+    /// <summary>
+    /// 有效温度（°C）：过滤 NaN/±∞ 后取 Package/MaxCore 的最大者；两者都无效返回 null，
+    /// 表示温度不可用——调用方应按既有「无温度」路径处理（占用率兜底或中性），
+    /// 不得把非有限读数当成有效的中性值。
+    /// </summary>
+    public double? EffectiveTemperatureCelsius
+    {
+        get
+        {
+            var package = CpuPackageTemperatureCelsius is { } p && double.IsFinite(p)
+                ? p
+                : (double?)null;
+            var maxCore = MaxCoreTemperatureCelsius is { } m && double.IsFinite(m)
+                ? m
+                : (double?)null;
+
+            if (package is null)
+            {
+                return maxCore;
+            }
+
+            if (maxCore is null)
+            {
+                return package;
+            }
+
+            return Math.Max(package.Value, maxCore.Value);
+        }
+    }
+}
