@@ -162,6 +162,31 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
+    public void SessionEndingGate_BlocksFurtherTickWrites()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        var coordinator = new ShutdownCoordinator();
+
+        // 收尾前：SetLevel 写 FAST；8.95s 后 Tick 本会 NORMAL→FAST 续保。
+        // 用精确全序列锁死「Tick 路径确实会写硬件」，避免只断言“包含 fast”被 SetLevel 混淆。
+        Assert.True(coordinator.TryRunTimerTick(() => controller.SetLevel(FanLevel.MaxCooling)));
+        time.Now += TimeSpan.FromSeconds(8.950);
+        Assert.True(coordinator.TryRunTimerTick(controller.Tick));
+        Assert.Equal(new[] { "get", "fast", "normal", "fast" }, transport.Calls);
+
+        coordinator.BeginSessionEnding();
+        var writesAtEnding = transport.Calls.Count;
+
+        // 60s 是任意正时长（远小于 3h 安全超时）：8.95s 已足够触发续保，
+        // 收尾后同一 Tick 必须被闸门拒绝，传输不得新增任何 FAST/DYTC 写入。
+        time.Now += TimeSpan.FromSeconds(60);
+        Assert.False(coordinator.TryRunTimerTick(controller.Tick));
+        Assert.Equal(writesAtEnding, transport.Calls.Count);
+    }
+
+    [Fact]
     public void Tick_SkippingTwoPeriods_RefreshesOnlyOnce()
     {
         var time = new FakeTimeProvider();
