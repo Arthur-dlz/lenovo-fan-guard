@@ -190,6 +190,28 @@ internal static class CliCommands
 
                     Thread.Sleep(500);
                 }
+
+                // 先摘急停钩子再观察：若仍挂着 controller.RestoreDefault，Ctrl+C/ProcessExit
+                // 的急停会先写 NORMAL，把「人为恢复」误记成「固件自动回落」——先恢复再观察
+                // 等于证据污染。摘钩后的观察窗口（≤30s）内 Ctrl+C 仍会走 Program.cs 的
+                // CancelKeyPress → RunEmergencyRestore()，但钩子已为 null，在
+                // RunEmergencyRestore 内直接 no-op（不写任何档位）；该窗口的兜底依赖 finally
+                // 与固件约 9s 自动回落，有界，不构成 24×7 遗留 FAST 风险。
+                Console.WriteLine("续保已停止，轮询等待固件自动回落 NORMAL(133)，上限 30s…");
+                ClearEmergencyRestore();
+                var fallbackStart = DateTime.UtcNow;
+                var state = transport.ReadMaxCoolingState();
+                while (state != EnergyDrvProtocol.MaxCoolingStateNormal
+                       && DateTime.UtcNow - fallbackStart < TimeSpan.FromSeconds(30))
+                {
+                    Thread.Sleep(500);
+                    state = transport.ReadMaxCoolingState();
+                }
+
+                var fallbackElapsed = DateTime.UtcNow - fallbackStart;
+                Console.WriteLine(state == EnergyDrvProtocol.MaxCoolingStateNormal
+                    ? $"stateAfterStop={state} (NORMAL) fallback={fallbackElapsed.TotalSeconds:0.0}s"
+                    : $"stateAfterStop={state} fallback=timeout(30s)");
             }
             finally
             {
@@ -197,9 +219,6 @@ internal static class CliCommands
                 ClearEmergencyRestore();
             }
 
-            Console.WriteLine("续保已停止，等待 10s 观察固件自动回落…");
-            Thread.Sleep(TimeSpan.FromSeconds(10));
-            Console.WriteLine($"stateAfterStop={transport.ReadMaxCoolingState()} (133=NORMAL, 3=FAST)");
             return 0;
         });
     }
@@ -381,7 +400,8 @@ internal static class CliCommands
                 "sleepGuard=enabled flags=ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED " +
                 $"hold={minutes}min");
             Console.WriteLine(
-                "Event 506 核查（需息屏 5+ 分钟后人工执行）：" +
+                "Event 核查（需息屏 5+ 分钟后人工执行）：Id=506 验证息屏窗口无新型待机；" +
+                "恢复输入后再查 Id=507。" +
                 "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power'; Id=506}");
             Thread.Sleep(TimeSpan.FromMinutes(minutes));
             Console.WriteLine("sleepGuard=releasing");
@@ -510,7 +530,7 @@ internal static class CliCommands
             Commands:
               telemetry   [--samples 1..60]        读 LHM 温度/功耗/占用（无管理员时降级 GetSystemTimes）
               levels      [--hold-seconds 1..60]   依次切换 EcAuto→DytcPerformance→MaxCooling→EcAuto
-              max         [--seconds 1..300]       强冷 + 8.95s 续保，停止后续保观察自动回落
+              max         [--seconds 1..300]       强冷 + 8.95s 续保，停止续保后轮询固件自动回落（上限 30s，记实际耗时）
               dytc        [--seconds 1..300]       DYTC 性能档 + 30s 续保
               dytc-query                           DYTC Query（实测应返回 0x50000101）
               dytc-get                             DYTC GET 原始档位

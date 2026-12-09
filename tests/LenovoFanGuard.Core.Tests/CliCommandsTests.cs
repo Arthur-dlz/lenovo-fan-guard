@@ -4,12 +4,14 @@ using Xunit;
 namespace LenovoFanGuard.Core.Tests;
 
 /// <summary>
-/// CLI 用法与退出码契约：只覆盖 <see cref="CliCommands.Run"/> 中 Execute 之前的纯解析路径。
+/// CLI 用法与退出码契约：只覆盖 <see cref="CliCommands.Run"/> 中 Execute 之前的纯解析路径，
+/// 以及 <see cref="CliCommands.RunEmergencyRestore"/> 的静态急停钩子释放契约。
 /// <para>
 /// 安全边界（硬约束，新增用例前必读）：本类禁止出现 levels 的任何合法参数（含无参默认 2s）、
 /// 也禁止 telemetry/max/dytc/dytc-set/flip/sleepguard 等任何会进入 Execute 的合法组合——
 /// 这些路径会真开 <c>\\.\EnergyDrv</c>、写强冷/DYTC 档位或在测试机上真跑续保循环。
 /// 只允许：空参数/帮助、未知命令、非 -- 开头的畸形参数、非数字值、以及各命令的越界数值。
+/// RunEmergencyRestore 的 3 例只碰静态急停钩子，不打开设备、不写档。
 /// </para>
 /// </summary>
 public sealed class CliCommandsTests
@@ -56,5 +58,59 @@ public sealed class CliCommandsTests
     {
         // 越界检查先于 Execute：这些调用不会打开设备或写风扇。
         Assert.Equal(2, CliCommands.Run(args));
+    }
+
+    [Fact]
+    public void RunEmergencyRestore_WhenRegistered_RunsOnceAndClears()
+    {
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            var calls = 0;
+            CliCommands.SetEmergencyRestore(() => calls++);
+
+            // Ctrl+C 与 ProcessExit 可能连续触发：Interlocked.Exchange 保证只执行一次。
+            CliCommands.RunEmergencyRestore();
+            CliCommands.RunEmergencyRestore();
+
+            Assert.Equal(1, calls);
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
+    }
+
+    [Fact]
+    public void RunEmergencyRestore_WhenActionThrows_SwallowsExceptionAndClears()
+    {
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            CliCommands.SetEmergencyRestore(
+                () => throw new InvalidOperationException("simulated emergency failure"));
+
+            // 先取走再执行：异常被吞掉（现场中断不追加异常），钩子已清空，再次调用同样安全。
+            Assert.Null(Record.Exception(CliCommands.RunEmergencyRestore));
+            Assert.Null(Record.Exception(CliCommands.RunEmergencyRestore));
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
+    }
+
+    [Fact]
+    public void RunEmergencyRestore_WhenNoneRegistered_IsNoOp()
+    {
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            Assert.Null(Record.Exception(CliCommands.RunEmergencyRestore));
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
     }
 }
