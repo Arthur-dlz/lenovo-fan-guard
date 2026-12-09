@@ -219,7 +219,7 @@ internal static class CliCommands
             try
             {
                 controller.SetLevel(FanLevel.DytcPerformance);
-                Console.WriteLine($"set=DytcPerformance mode=0x{EnergyDrvProtocol.DytcPerformanceMode:X}");
+                Console.WriteLine($"set=DytcPerformance mode=0x{EnergyDrvProtocol.DytcPerformanceSetRequest:X}");
 
                 var end = DateTime.UtcNow + TimeSpan.FromSeconds(seconds);
                 var nextRead = DateTime.UtcNow.AddSeconds(5);
@@ -269,35 +269,67 @@ internal static class CliCommands
         => Execute(() =>
         {
             var transport = new EnergyDrvTransport();
-            var hasInitial = transport.TryGetDytcPerformance(out var initial);
-            Console.WriteLine(hasInitial ? $"initial=0x{initial:X}" : "initial=unavailable");
+            var initial = transport.TryGetDytcPerformance(out var mode) ? mode : (uint?)null;
+            Console.WriteLine(initial is { } value ? $"initial=0x{value:X}" : "initial=unavailable");
 
-            SetEmergencyRestore(() => RestoreDytcSet(transport, hasInitial, initial));
+            SetEmergencyRestore(() => RestoreDytcSet(transport, initial));
+            var restored = false;
             try
             {
-                transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
-                Console.WriteLine($"set=0x{EnergyDrvProtocol.DytcPerformanceMode:X}");
+                EnsureWriteSucceeded(
+                    transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest),
+                    "写 DYTC 性能档");
+                Console.WriteLine($"set=0x{EnergyDrvProtocol.DytcPerformanceSetRequest:X}");
             }
             finally
             {
-                RestoreDytcSet(transport, hasInitial, initial);
+                restored = RestoreDytcSet(transport, initial);
                 ClearEmergencyRestore();
             }
 
+            EnsureWriteSucceeded(restored, "回写 NORMAL/初始档");
             return 0;
         });
 
-    private static void RestoreDytcSet(EnergyDrvTransport transport, bool hasInitial, uint initial)
+    /// <summary>
+    /// 写 NORMAL 并（有初始档时）写回初始 DYTC 档；返回是否全部成功。
+    /// 无初始档（<paramref name="initial"/> 为 null）只停续保、不写任何 DYTC 值。
+    /// </summary>
+    private static bool RestoreDytcSet(EnergyDrvTransport transport, uint? initial)
     {
-        transport.WriteMaxCooling(false);
-        if (hasInitial)
+        var succeeded = transport.WriteMaxCooling(false);
+        if (!succeeded)
         {
-            transport.RestoreDytcPerformance(initial);
-            Console.WriteLine($"restored=0x{initial:X}");
+            Console.Error.WriteLine("写强冷 NORMAL 失败（设备写入返回失败）");
+        }
+
+        if (initial is { } mode)
+        {
+            var restored = transport.RestoreDytcPerformance(mode);
+            if (restored)
+            {
+                Console.WriteLine($"restored=0x{mode:X}");
+            }
+            else
+            {
+                Console.Error.WriteLine("写回初始 DYTC 档失败（设备写入返回失败）");
+            }
+
+            succeeded &= restored;
         }
         else
         {
             Console.WriteLine("initial 读不到，不写任何 DYTC 回写值");
+        }
+
+        return succeeded;
+    }
+
+    private static void EnsureWriteSucceeded(bool succeeded, string operation)
+    {
+        if (!succeeded)
+        {
+            throw new Win32Exception($"{operation}失败（设备写入返回失败）");
         }
     }
 
@@ -316,16 +348,17 @@ internal static class CliCommands
             SetEmergencyRestore(() => transport.WriteMaxCooling(false));
             try
             {
-                transport.WriteMaxCooling(true);
+                EnsureWriteSucceeded(transport.WriteMaxCooling(true), "写强冷 FAST");
                 Thread.Sleep(200);
                 Console.WriteLine($"afterFast200ms={transport.ReadMaxCoolingState()} (期望 3=FAST)");
 
-                transport.WriteMaxCooling(false);
+                EnsureWriteSucceeded(transport.WriteMaxCooling(false), "写强冷 NORMAL");
                 Thread.Sleep(200);
                 Console.WriteLine($"afterNormal200ms={transport.ReadMaxCoolingState()} (期望 133=NORMAL)");
             }
             finally
             {
+                // 退出兜底 best-effort：失败已在主路径暴露，不覆盖原始异常。
                 transport.WriteMaxCooling(false);
                 ClearEmergencyRestore();
             }

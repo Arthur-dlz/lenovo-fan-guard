@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using LenovoFanGuard.Core.Hardware;
 using Xunit;
 
@@ -22,7 +23,13 @@ public sealed class EnergyDrvFanControllerTests
 
         public bool GetSucceeds { get; set; }
 
-        public uint InitialMode { get; set; } = EnergyDrvProtocol.DytcPerformanceMode;
+        public uint InitialMode { get; set; } = EnergyDrvProtocol.DytcPerformanceSetRequest;
+
+        public bool WriteMaxCoolingSucceeds { get; set; } = true;
+
+        public bool SetDytcSucceeds { get; set; } = true;
+
+        public bool RestoreDytcSucceeds { get; set; } = true;
 
         public uint ReadMaxCoolingState()
         {
@@ -30,7 +37,11 @@ public sealed class EnergyDrvFanControllerTests
             return EnergyDrvProtocol.MaxCoolingStateNormal;
         }
 
-        public void WriteMaxCooling(bool enabled) => Calls.Add(enabled ? "fast" : "normal");
+        public bool WriteMaxCooling(bool enabled)
+        {
+            Calls.Add(enabled ? "fast" : "normal");
+            return WriteMaxCoolingSucceeds;
+        }
 
         public uint QueryDytc()
         {
@@ -45,9 +56,21 @@ public sealed class EnergyDrvFanControllerTests
             return GetSucceeds;
         }
 
-        public void SetDytcPerformance(uint mode) => Calls.Add($"set:0x{mode:X}");
+        public bool SetDytcPerformance(uint mode)
+        {
+            Calls.Add($"set:0x{mode:X}");
+            return SetDytcSucceeds;
+        }
 
-        public void RestoreDytcPerformance(uint initialMode) => Calls.Add($"restore:0x{initialMode:X}");
+        public bool RestoreDytcPerformance(uint? initialMode)
+        {
+            if (initialMode is { } mode)
+            {
+                Calls.Add($"restore:0x{mode:X}");
+            }
+
+            return RestoreDytcSucceeds;
+        }
     }
 
     [Fact]
@@ -321,5 +344,65 @@ public sealed class EnergyDrvFanControllerTests
             TimeSpan.FromHours(4));
 
         Assert.Equal(TimeSpan.FromHours(4), controller.MaxCoolingSafetyTimeout);
+    }
+
+    [Fact]
+    public void RestoreDefault_WhenNormalWriteFails_RecordsLastWriteFailureWithoutThrowing()
+    {
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = false, WriteMaxCoolingSucceeds = false };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        var exception = Record.Exception(controller.RestoreDefault);
+
+        Assert.Null(exception);
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.NotNull(controller.LastWriteFailure);
+        Assert.Contains("NORMAL", controller.LastWriteFailure);
+    }
+
+    [Fact]
+    public void RestoreDefault_WhenDytcRestoreFails_RecordsLastWriteFailure()
+    {
+        var transport = new FakeEnergyDrvTransport
+        {
+            GetSucceeds = true,
+            InitialMode = 0x0000BEEF,
+            RestoreDytcSucceeds = false,
+        };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        var exception = Record.Exception(controller.RestoreDefault);
+
+        Assert.Null(exception);
+        Assert.NotNull(controller.LastWriteFailure);
+        Assert.Contains("DYTC", controller.LastWriteFailure);
+        Assert.Equal(new[] { "get", "normal", "restore:0xBEEF" }, transport.Calls);
+    }
+
+    [Fact]
+    public void SetLevel_MaxCooling_WhenWriteFails_ThrowsAndExposesFailure()
+    {
+        var transport = new FakeEnergyDrvTransport { WriteMaxCoolingSucceeds = false };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+
+        Assert.Throws<Win32Exception>(() => controller.SetLevel(FanLevel.MaxCooling));
+
+        Assert.NotEqual(FanLevel.MaxCooling, controller.CurrentLevel);
+        Assert.NotNull(controller.LastWriteFailure);
+    }
+
+    [Fact]
+    public void Tick_MaxCoolingRefresh_WhenWriteFails_ThrowsAndExposesFailure()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+        transport.WriteMaxCoolingSucceeds = false;
+
+        time.Now += TimeSpan.FromSeconds(8.950);
+
+        Assert.Throws<Win32Exception>(controller.Tick);
+        Assert.NotNull(controller.LastWriteFailure);
     }
 }

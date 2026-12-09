@@ -49,10 +49,10 @@ public static class EnergyDrvProtocol
     public static uint[] MaxCoolingPayload(bool enabled) => new[] { 6u, 1u, enabled ? 1u : 0u };
 
     /// <summary>
-    /// DYTC 性能档 SET 请求值（实测返回 0x8012b01）。它只是 SET 写入值；
-    /// 本工具没有实测到出厂既有档位，不得赋予「默认」语义。
+    /// DYTC 性能档 SET 请求值（实测返回 0x8012b01）。名字中的 SetRequest 表明它只是
+    /// SET 写入值，不是「当前档位值」；本工具没有实测到出厂既有档位，不得赋予「默认」语义。
     /// </summary>
-    public const uint DytcPerformanceMode = 0x0012B001;
+    public const uint DytcPerformanceSetRequest = 0x0012B001;
 
     /// <summary>DYTC SET 性能档的实测返回标志。</summary>
     public const uint DytcSetResult = 0x8012B01;

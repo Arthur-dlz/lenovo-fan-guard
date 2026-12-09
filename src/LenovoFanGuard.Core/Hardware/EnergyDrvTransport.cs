@@ -88,11 +88,22 @@ public sealed class EnergyDrvTransport : IEnergyDrvTransport
         return state;
     }
 
-    public void WriteMaxCooling(bool enabled)
-        => _io.Invoke(
-            EnergyDrvProtocol.MaxCoolingWriteIoctl,
-            EnergyDrvProtocol.MaxCoolingPayload(enabled),
-            0);
+    public bool WriteMaxCooling(bool enabled)
+    {
+        try
+        {
+            _io.Invoke(
+                EnergyDrvProtocol.MaxCoolingWriteIoctl,
+                EnergyDrvProtocol.MaxCoolingPayload(enabled),
+                0);
+            return true;
+        }
+        catch
+        {
+            // 写路径失败必须走返回值，不得抛给调用方（退出兜底依赖它继续往下走）。
+            return false;
+        }
+    }
 
     public uint QueryDytc()
         => _io.Invoke(
@@ -118,9 +129,35 @@ public sealed class EnergyDrvTransport : IEnergyDrvTransport
         }
     }
 
-    public void SetDytcPerformance(uint mode)
-        => _io.Invoke(EnergyDrvProtocol.DytcIoctl, new[] { mode }, sizeof(uint));
+    public bool SetDytcPerformance(uint mode)
+    {
+        try
+        {
+            _io.Invoke(EnergyDrvProtocol.DytcIoctl, new[] { mode }, sizeof(uint));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
-    public void RestoreDytcPerformance(uint initialMode)
-        => _io.Invoke(EnergyDrvProtocol.DytcIoctl, new[] { initialMode }, sizeof(uint));
+    public bool RestoreDytcPerformance(uint? initialMode)
+    {
+        if (initialMode is not { } mode)
+        {
+            // 没有初始档：只停续保，不写任何 DYTC 值。
+            return true;
+        }
+
+        try
+        {
+            _io.Invoke(EnergyDrvProtocol.DytcIoctl, new[] { mode }, sizeof(uint));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }

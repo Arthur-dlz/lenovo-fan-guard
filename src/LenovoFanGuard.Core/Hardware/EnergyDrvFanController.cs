@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace LenovoFanGuard.Core.Hardware;
 
 /// <summary>
@@ -16,8 +18,7 @@ public sealed class EnergyDrvFanController : IFanController
 
     private readonly IEnergyDrvTransport _transport;
     private readonly TimeProvider _time;
-    private readonly bool _hasInitialDytc;
-    private readonly uint _initialDytcMode;
+    private readonly uint? _initialDytcMode;
     private DateTimeOffset _lastMaxRefresh;
     private DateTimeOffset _lastDytcRefresh;
     private DateTimeOffset _maxCoolingDeadline;
@@ -41,11 +42,18 @@ public sealed class EnergyDrvFanController : IFanController
                 nameof(maxCoolingSafetyTimeout), MaxCoolingSafetyTimeout, "强冷安全超时必须落在 2–4 小时。");
         }
 
-        _hasInitialDytc = _transport.TryGetDytcPerformance(out _initialDytcMode);
+        _initialDytcMode = _transport.TryGetDytcPerformance(out var initialMode) ? initialMode : null;
     }
 
     /// <inheritdoc />
     public FanLevel CurrentLevel { get; private set; } = FanLevel.EcAuto;
+
+    /// <summary>
+    /// 最近一次写设备失败的说明；成功后不清空（由 UI 按内容自行去重）。
+    /// 命令路径仍抛 <see cref="System.ComponentModel.Win32Exception"/> 供调用方提示；
+    /// 退出兜底路径不抛，靠本属性暴露，避免失败被静默吞掉。
+    /// </summary>
+    public string? LastWriteFailure { get; private set; }
 
     /// <summary>强冷是否因安全超时被强制回落（最近一次 Tick/RestoreDefault 后有效）。</summary>
     public bool MaxCoolingTimedOut { get; private set; }
@@ -77,7 +85,7 @@ public sealed class EnergyDrvFanController : IFanController
         switch (level)
         {
             case FanLevel.MaxCooling:
-                _transport.WriteMaxCooling(true);
+                EnsureWrite(_transport.WriteMaxCooling(true), "写强冷 FAST");
                 CurrentLevel = FanLevel.MaxCooling;
                 _lastMaxRefresh = _time.GetUtcNow();
                 _maxCoolingDeadline = _lastMaxRefresh + MaxCoolingSafetyTimeout;
@@ -85,15 +93,17 @@ public sealed class EnergyDrvFanController : IFanController
                 break;
 
             case FanLevel.DytcPerformance:
-                _transport.WriteMaxCooling(false);
-                _transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
+                EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
+                EnsureWrite(
+                    _transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest),
+                    "写 DYTC 性能档");
                 CurrentLevel = FanLevel.DytcPerformance;
                 _lastDytcRefresh = _time.GetUtcNow();
                 MaxCoolingTimedOut = false;
                 break;
 
             case FanLevel.EcAuto:
-                _transport.WriteMaxCooling(false);
+                EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
                 CurrentLevel = FanLevel.EcAuto;
                 MaxCoolingTimedOut = false;
                 break;
@@ -129,8 +139,8 @@ public sealed class EnergyDrvFanController : IFanController
 
             if (now - _lastMaxRefresh >= MaxCoolingRefreshInterval)
             {
-                _transport.WriteMaxCooling(false);
-                _transport.WriteMaxCooling(true);
+                EnsureWrite(_transport.WriteMaxCooling(false), "强冷续保写 NORMAL");
+                EnsureWrite(_transport.WriteMaxCooling(true), "强冷续保写 FAST");
                 _lastMaxRefresh = now;
             }
 
@@ -147,7 +157,9 @@ public sealed class EnergyDrvFanController : IFanController
 
             if (now - _lastDytcRefresh >= DytcRefreshInterval)
             {
-                _transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
+                EnsureWrite(
+                    _transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest),
+                    "DYTC 续保写性能档");
                 _lastDytcRefresh = now;
             }
         }
@@ -160,9 +172,11 @@ public sealed class EnergyDrvFanController : IFanController
         {
             RestoreDefaultCore();
         }
-        catch
+        catch (Exception ex)
         {
             // 兜底路径不得抛：设备缺失/拔出时会失败，由调用方的直连 NORMAL 写或进程退出兜底。
+            // 失败原因写入 LastWriteFailure，不再静默吞掉。
+            LastWriteFailure = $"退出兜底写设备异常：{ex.Message}";
         }
 
         MaxCoolingTimedOut = false;
@@ -170,13 +184,30 @@ public sealed class EnergyDrvFanController : IFanController
 
     private void RestoreDefaultCore()
     {
-        _transport.WriteMaxCooling(false);
-        if (_hasInitialDytc)
+        if (!_transport.WriteMaxCooling(false))
         {
-            // 只有启动时 GET 成功读到初始档才写回；否则只停续保、不写任何 DYTC 值。
-            _transport.RestoreDytcPerformance(_initialDytcMode);
+            RecordWriteFailure("退出兜底写强冷 NORMAL");
+        }
+
+        // 初始档由 uint? 表达：null 时 RestoreDytcPerformance 不写任何 DYTC 值（只停续保）。
+        if (!_transport.RestoreDytcPerformance(_initialDytcMode))
+        {
+            RecordWriteFailure("退出兜底写回 DYTC 初始档");
         }
 
         CurrentLevel = FanLevel.EcAuto;
     }
+
+    private void EnsureWrite(bool succeeded, string operation)
+    {
+        if (succeeded)
+        {
+            return;
+        }
+
+        RecordWriteFailure(operation);
+        throw new Win32Exception($"{operation}失败（设备写入返回失败）");
+    }
+
+    private void RecordWriteFailure(string operation) => LastWriteFailure = $"{operation}失败（设备写入返回失败）";
 }

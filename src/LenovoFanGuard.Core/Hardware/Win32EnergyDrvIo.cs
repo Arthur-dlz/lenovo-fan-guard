@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -47,24 +46,10 @@ public sealed class Win32EnergyDrvIo : IEnergyDrvIo
             output = Invoke(ioctl, input, sizeof(uint));
             return true;
         }
-        catch (IOException)
+        catch (Exception)
         {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return false;
-        }
-        catch (Win32Exception)
-        {
-            return false;
-        }
-        catch (DllNotFoundException)
-        {
-            return false;
-        }
-        catch (EntryPointNotFoundException)
-        {
+            // 契约：任何读取失败（IO/Win32/权限/设备缺失/参数或缓冲区异常）一律收敛为
+            // false，不得抛——GET 失败不得击穿退出兜底。具体失败原因由调用方按 false 处理。
             return false;
         }
     }

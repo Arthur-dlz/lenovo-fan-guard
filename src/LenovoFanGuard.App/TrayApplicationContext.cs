@@ -47,8 +47,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly Task _telemetryTask;
     private readonly object _snapshotGate = new();
     private readonly ShutdownCoordinator _shutdown = new();
-    private readonly bool _hasInitialDytc;
-    private readonly uint _initialDytcMode;
+    private readonly uint? _initialDytcMode;
     private readonly IEnergyDrvTransport _controllerTransport;
 
     private EnergyDrvFanController _controller;
@@ -58,6 +57,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _telemetryFellBack;
     private int _pendingTelemetryTransition;
     private bool _timeoutNotified;
+    private string? _notifiedWriteFailure;
     private DateTimeOffset _lastPolicyEvaluation = DateTimeOffset.UtcNow;
     private Icon? _currentIcon;
     private int _iconTemperature = int.MinValue;
@@ -77,8 +77,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // 初始 DYTC 档只抓一次：必须在任何 SetLevel(DytcPerformance) 之前。
         // 控制器重建（改安全超时）时若再 GET，会读到我们刚写入的 0x12B001，退出时把
         // 用户/BIOS 原始档写坏；因此用回放初始档的传输包装喂给控制器。
-        _hasInitialDytc = _transport.TryGetDytcPerformance(out _initialDytcMode);
-        _controllerTransport = new FixedInitialDytcTransport(_transport, _hasInitialDytc, _initialDytcMode);
+        _initialDytcMode = _transport.TryGetDytcPerformance(out var initialDytcMode) ? initialDytcMode : null;
+        _controllerTransport = new FixedInitialDytcTransport(_transport, _initialDytcMode);
         _controller = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: _config.ForceMaxTimeout);
         _lhm = new LibreHardwareTelemetryProvider();
         _telemetry = new FallbackTelemetryProvider(_lhm, new SystemTimesTelemetryProvider());
@@ -150,17 +150,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch
         {
-            // 设备缺失/无权限时由 Program 的直连 NORMAL 写兜底。
+            // RestoreDefault 正常不抛；设备缺失/无权限时由 Program 的直连 NORMAL 写兜底。
         }
 
-        try
-        {
-            _transport.WriteMaxCooling(false);
-        }
-        catch
-        {
-            // 同上，best-effort。
-        }
+        // 直连 NORMAL 兜底：收尾现场无法再弹提示，写入结果只能 best-effort。
+        _transport.WriteMaxCooling(false);
     }
 
     private void BuildTray()
@@ -248,6 +242,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             _controller.Tick();
+            // 退出兜底/续保写失败不在控制器里抛：这里消费 LastWriteFailure 并弹一次托盘提示。
+            if (_controller.LastWriteFailure is { } writeFailure && writeFailure != _notifiedWriteFailure)
+            {
+                _notifiedWriteFailure = writeFailure;
+                ShowBalloon("风扇写设备失败", writeFailure, ToolTipIcon.Error);
+            }
+
             var timedOut = _controller.MaxCoolingTimedOut;
             if (timedOut && !_timeoutNotified)
             {
@@ -480,6 +481,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
+            // SetLevel 写失败抛 Win32Exception：异常提示已覆盖，避免下个 tick 再弹一次。
+            _notifiedWriteFailure = _controller.LastWriteFailure;
             ShowBalloon("模式切换失败", ex.Message, ToolTipIcon.Error);
             return false;
         }
@@ -536,6 +539,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
+            // ApplyModeLevel 写失败抛 Win32Exception：同上，标记已提示避免重复弹窗。
+            _notifiedWriteFailure = _controller.LastWriteFailure;
             ShowBalloon("强冷超时设置失败", ex.Message, ToolTipIcon.Error);
             return;
         }
@@ -1062,17 +1067,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch
         {
-            // NORMAL 直连兜底在下一行。
+            // RestoreDefault 正常不抛；意外异常也不阻塞下面的直连 NORMAL 写。
         }
 
-        try
-        {
-            _transport.WriteMaxCooling(false);
-        }
-        catch
-        {
-            // 设备缺失/无权限时无法兜底。
-        }
+        // 直连 NORMAL 兜底：退出路径已无法再向用户提示，写入结果只能 best-effort。
+        _transport.WriteMaxCooling(false);
 
         try
         {
@@ -1150,31 +1149,35 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private sealed class FixedInitialDytcTransport : IEnergyDrvTransport
     {
         private readonly IEnergyDrvTransport _inner;
-        private readonly bool _hasInitial;
-        private readonly uint _initialMode;
+        private readonly uint? _initialMode;
 
-        public FixedInitialDytcTransport(IEnergyDrvTransport inner, bool hasInitial, uint initialMode)
+        public FixedInitialDytcTransport(IEnergyDrvTransport inner, uint? initialMode)
         {
             _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-            _hasInitial = hasInitial;
             _initialMode = initialMode;
         }
 
         public uint ReadMaxCoolingState() => _inner.ReadMaxCoolingState();
 
-        public void WriteMaxCooling(bool enabled) => _inner.WriteMaxCooling(enabled);
+        public bool WriteMaxCooling(bool enabled) => _inner.WriteMaxCooling(enabled);
 
         public uint QueryDytc() => _inner.QueryDytc();
 
         public bool TryGetDytcPerformance(out uint mode)
         {
+            if (_initialMode is { } initial)
+            {
+                mode = initial;
+                return true;
+            }
+
             // 与 EnergyDrvTransport 的契约一致：读不到时 mode 为 0 且返回 false。
-            mode = _hasInitial ? _initialMode : 0u;
-            return _hasInitial;
+            mode = 0;
+            return false;
         }
 
-        public void SetDytcPerformance(uint mode) => _inner.SetDytcPerformance(mode);
+        public bool SetDytcPerformance(uint mode) => _inner.SetDytcPerformance(mode);
 
-        public void RestoreDytcPerformance(uint initialMode) => _inner.RestoreDytcPerformance(initialMode);
+        public bool RestoreDytcPerformance(uint? initialMode) => _inner.RestoreDytcPerformance(initialMode);
     }
 }

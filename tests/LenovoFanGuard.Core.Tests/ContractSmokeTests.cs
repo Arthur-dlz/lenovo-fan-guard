@@ -63,7 +63,7 @@ public class ContractSmokeTests
         Assert.Equal(133u, EnergyDrvProtocol.MaxCoolingStateNormal);
         Assert.Equal(3u, EnergyDrvProtocol.MaxCoolingStateFast);
         Assert.Equal(0x8310213Cu, EnergyDrvProtocol.DytcIoctl);
-        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcPerformanceMode);
+        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcPerformanceSetRequest);
     }
 
     [Fact]
@@ -85,11 +85,26 @@ public class ContractSmokeTests
         Assert.Equal(typeof(bool), tryGet!.ReturnType);
         Assert.True(tryGet.GetParameters()[0].IsOut);
 
+        // 回写参数用 uint? 表达「可能没有初始档」，编译器无法约束的 bool 门禁不再需要。
         var restore = typeof(IEnergyDrvTransport).GetMethod(
             nameof(IEnergyDrvTransport.RestoreDytcPerformance),
-            new[] { typeof(uint) });
+            new[] { typeof(uint?) });
         Assert.NotNull(restore);
-        Assert.Equal(typeof(void), restore!.ReturnType);
+        Assert.Equal(typeof(bool), restore!.ReturnType);
+        Assert.Equal(typeof(uint), Nullable.GetUnderlyingType(restore.GetParameters()[0].ParameterType));
+
+        // 三条写路径都必须有失败通道（返回 bool），不得退回 void 静默吞失败。
+        foreach (var writeName in new[]
+        {
+            nameof(IEnergyDrvTransport.WriteMaxCooling),
+            nameof(IEnergyDrvTransport.SetDytcPerformance),
+            nameof(IEnergyDrvTransport.RestoreDytcPerformance),
+        })
+        {
+            var write = typeof(IEnergyDrvTransport).GetMethod(writeName);
+            Assert.NotNull(write);
+            Assert.Equal(typeof(bool), write!.ReturnType);
+        }
 
         // 旧成员：无成功/失败语义的读取与无参回写一律移除。
         Assert.Null(typeof(IEnergyDrvTransport).GetMethod("GetDytcPerformance"));

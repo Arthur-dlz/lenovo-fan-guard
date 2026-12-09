@@ -48,8 +48,8 @@ public interface IFanController
     /// 强制回落 EC 自主控制（NORMAL(0)），用于退出/异常安全兜底。
     /// 实现必须幂等且<b>不得抛异常</b>（设备缺失/拔出时尽力而为，调用方的直连
     /// NORMAL 写或进程退出兜底接管），避免在 finally/catch 中掩盖原始异常。
-    /// DYTC 初始档回写由 <see cref="IEnergyDrvTransport.RestoreDytcPerformance(uint)"/> 负责：
-    /// 启动时 GET 读到初始档才写回；没读到则不写任何 DYTC 值（只停续保）。
+    /// DYTC 初始档回写由 <see cref="IEnergyDrvTransport.RestoreDytcPerformance(uint?)"/> 负责：
+    /// 初始档以 <c>uint?</c> 表达；启动时 GET 没读到则为 null，不写任何 DYTC 值（只停续保）。
     /// </summary>
     void RestoreDefault();
 }

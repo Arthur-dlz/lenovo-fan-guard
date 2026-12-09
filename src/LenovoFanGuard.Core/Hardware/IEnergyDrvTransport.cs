@@ -9,8 +9,11 @@ public interface IEnergyDrvTransport
     /// <summary>IOCTL 0x831020C4：读强冷状态，实测 133=NORMAL / 3=FAST。</summary>
     uint ReadMaxCoolingState();
 
-    /// <summary>IOCTL 0x831020C0：写 {6,1,1} 开强冷（FAST）/ {6,1,0} 恢复默认（NORMAL）。</summary>
-    void WriteMaxCooling(bool enabled);
+    /// <summary>
+    /// IOCTL 0x831020C0：写 {6,1,1} 开强冷（FAST）/ {6,1,0} 恢复 NORMAL。
+    /// 写入失败（设备缺失/无权限/Win32 错误等）返回 false，不抛异常。
+    /// </summary>
+    bool WriteMaxCooling(bool enabled);
 
     /// <summary>IOCTL 0x8310213C Query 0x00000000：返回 DYTC 能力/状态（实测 0x50000101）。</summary>
     uint QueryDytc();
@@ -24,14 +27,18 @@ public interface IEnergyDrvTransport
     /// </summary>
     bool TryGetDytcPerformance(out uint mode);
 
-    /// <summary>IOCTL 0x8310213C SET 0x0012B001：写 DYTC 性能档。</summary>
-    void SetDytcPerformance(uint mode);
+    /// <summary>
+    /// IOCTL 0x8310213C SET 0x0012B001：写 DYTC 性能档。
+    /// 写入失败（设备缺失/无权限/Win32 错误等）返回 false，不抛异常。
+    /// </summary>
+    bool SetDytcPerformance(uint mode);
 
     /// <summary>
-    /// IOCTL 0x8310213C SET：写回启动时 GET 成功读到的初始档位（initialMode）。
-    /// 退出/异常/传感器连续失败兜底时，强冷回落 NORMAL(0) 且 DYTC 写回初始档。
-    /// 启动时没读到初始档（<see cref="TryGetDytcPerformance"/> 返回 false）则不得调用
-    /// 本方法——此时只停续保，不写任何 DYTC 值。
+    /// IOCTL 0x8310213C SET：写回启动时 GET 成功读到的初始档位。
+    /// 退出/异常/传感器连续失败兜底时，强冷回落 NORMAL(0) 后调用本方法写回初始档。
+    /// <paramref name="initialMode"/> 为 null 表示启动 GET 没读到初始档：此时不写任何
+    /// DYTC 值、直接返回 true（只停续保）。「没有初始档」由类型 <c>uint?</c> 表达，
+    /// 调用方不需要另设 bool 门禁；写入失败返回 false，不抛异常。
     /// </summary>
-    void RestoreDytcPerformance(uint initialMode);
+    bool RestoreDytcPerformance(uint? initialMode);
 }

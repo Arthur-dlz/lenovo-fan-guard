@@ -88,7 +88,7 @@ public sealed class EnergyDrvTransportTests
         var io = new RecordingEnergyDrvIo();
         var transport = new EnergyDrvTransport(io);
 
-        transport.WriteMaxCooling(true);
+        Assert.True(transport.WriteMaxCooling(true));
 
         var call = Assert.Single(io.Invocations);
         Assert.Equal(EnergyDrvProtocol.MaxCoolingWriteIoctl, call.Ioctl);
@@ -102,12 +102,23 @@ public sealed class EnergyDrvTransportTests
         var io = new RecordingEnergyDrvIo();
         var transport = new EnergyDrvTransport(io);
 
-        transport.WriteMaxCooling(false);
+        Assert.True(transport.WriteMaxCooling(false));
 
         var call = Assert.Single(io.Invocations);
         Assert.Equal(EnergyDrvProtocol.MaxCoolingWriteIoctl, call.Ioctl);
         Assert.Equal(new uint[] { 6, 1, 0 }, call.Input);
         Assert.Equal(0u, call.OutputSize);
+    }
+
+    [Fact]
+    public void WriteMaxCooling_WhenIoThrows_ReturnsFalseWithoutThrowing()
+    {
+        var io = new RecordingEnergyDrvIo { ExceptionToThrow = new Win32Exception(5) };
+        var transport = new EnergyDrvTransport(io);
+
+        var exception = Record.Exception(() => Assert.False(transport.WriteMaxCooling(true)));
+
+        Assert.Null(exception);
     }
 
     [Fact]
@@ -170,12 +181,23 @@ public sealed class EnergyDrvTransportTests
         var io = new RecordingEnergyDrvIo();
         var transport = new EnergyDrvTransport(io);
 
-        transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceMode);
+        Assert.True(transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest));
 
         var call = Assert.Single(io.Invocations);
         Assert.Equal(EnergyDrvProtocol.DytcIoctl, call.Ioctl);
-        Assert.Equal(new[] { EnergyDrvProtocol.DytcPerformanceMode }, call.Input);
+        Assert.Equal(new[] { EnergyDrvProtocol.DytcPerformanceSetRequest }, call.Input);
         Assert.Equal((uint)sizeof(uint), call.OutputSize);
+    }
+
+    [Fact]
+    public void SetDytcPerformance_WhenIoThrows_ReturnsFalseWithoutThrowing()
+    {
+        var io = new RecordingEnergyDrvIo { ExceptionToThrow = new Win32Exception(5) };
+        var transport = new EnergyDrvTransport(io);
+
+        var exception = Record.Exception(() => Assert.False(transport.SetDytcPerformance(0x1234u)));
+
+        Assert.Null(exception);
     }
 
     [Fact]
@@ -185,12 +207,46 @@ public sealed class EnergyDrvTransportTests
         var transport = new EnergyDrvTransport(io);
         const uint initialMode = 0x0000BEEF;
 
-        transport.RestoreDytcPerformance(initialMode);
+        Assert.True(transport.RestoreDytcPerformance(initialMode));
 
         var call = Assert.Single(io.Invocations);
         Assert.Equal(EnergyDrvProtocol.DytcIoctl, call.Ioctl);
         Assert.Equal(new[] { initialMode }, call.Input);
         Assert.Equal((uint)sizeof(uint), call.OutputSize);
+    }
+
+    [Fact]
+    public void RestoreDytcPerformance_NullInitial_WritesNothingAndReturnsTrue()
+    {
+        var io = new RecordingEnergyDrvIo();
+        var transport = new EnergyDrvTransport(io);
+
+        // uint? 为 null = 启动 GET 没读到初始档：只停续保，不写任何 DYTC 值。
+        Assert.True(transport.RestoreDytcPerformance(null));
+        Assert.Empty(io.Invocations);
+    }
+
+    [Fact]
+    public void RestoreDytcPerformance_WhenIoThrows_ReturnsFalseWithoutThrowing()
+    {
+        var io = new RecordingEnergyDrvIo { ExceptionToThrow = new Win32Exception(5) };
+        var transport = new EnergyDrvTransport(io);
+
+        var exception = Record.Exception(() => Assert.False(transport.RestoreDytcPerformance(0x0000BEEFu)));
+
+        Assert.Null(exception);
+    }
+
+    [Fact]
+    public void Win32EnergyDrvIo_TryInvoke_NonDeviceFailure_ReturnsFalseWithoutThrowing()
+    {
+        // ArgumentNullException 不属旧的五类 catch；构建期在打开设备前抛出，不碰硬件。
+        // 锁住「任何失败收敛为 false」的契约口径。
+        var io = new Win32EnergyDrvIo();
+
+        var exception = Record.Exception(() => Assert.False(io.TryInvoke(EnergyDrvProtocol.DytcIoctl, null!, out _)));
+
+        Assert.Null(exception);
     }
 
     [Fact]
@@ -215,7 +271,7 @@ public sealed class EnergyDrvTransportTests
         Assert.Equal(3u, EnergyDrvProtocol.MaxCoolingStateFast);
         Assert.Equal(0x00000000u, EnergyDrvProtocol.DytcQuery);
         Assert.Equal(0x00000002u, EnergyDrvProtocol.DytcGet);
-        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcPerformanceMode);
+        Assert.Equal(0x0012B001u, EnergyDrvProtocol.DytcPerformanceSetRequest);
         Assert.Equal(0x8012B01u, EnergyDrvProtocol.DytcSetResult);
     }
 
