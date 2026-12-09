@@ -340,7 +340,9 @@ internal sealed class DashboardForm : Form
             ? data.TelemetryFallenBack
                 ? "连续失败（已回落 DYTC 性能档）"
                 : "连续失败（当前模式未切换档位）"
-            : "正常");
+            : HasOnlyNonFiniteTemperature(snapshot)
+                ? "读数异常（非有限值，按温度不可用处理）"
+                : "正常");
         SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
     }
 
@@ -367,11 +369,25 @@ internal sealed class DashboardForm : Form
         return $"{(int)value.TotalHours:00}:{value.Minutes:00}:{value.Seconds:00}";
     }
 
-    private static string FormatTemperature(double? value) => value is { } celsius ? $"{celsius:0.0} °C" : "n/a";
+    private static string FormatTemperature(double? value)
+        => value is { } celsius && double.IsFinite(celsius) ? $"{celsius:0.0} °C" : "n/a";
 
-    private static string FormatWatts(double? value) => value is { } watts ? $"{watts:0.0} W" : "n/a";
+    private static string FormatWatts(double? value)
+        => value is { } watts && double.IsFinite(watts) ? $"{watts:0.0} W" : "n/a";
 
-    private static string FormatPercent(double? value) => value is { } percent ? $"{percent:0.0} %" : "n/a";
+    private static string FormatPercent(double? value)
+        => value is { } percent && double.IsFinite(percent) ? $"{percent:0.0} %" : "n/a";
+
+    /// <summary>
+    /// 存在温度读数但全部被非有限值（NaN/±∞）过滤掉：展示层据此标注「读数异常」。
+    /// 复用 <see cref="TelemetrySnapshot.EffectiveTemperatureCelsius"/>，与策略层同源：
+    /// 单边有效时策略仍可用，只有全无效才算温度不可用。
+    /// </summary>
+    private static bool HasOnlyNonFiniteTemperature(TelemetrySnapshot? snapshot)
+        => snapshot is not null
+           && (snapshot.CpuPackageTemperatureCelsius is not null
+               || snapshot.MaxCoreTemperatureCelsius is not null)
+           && snapshot.EffectiveTemperatureCelsius is null;
 
     private static string LevelText(FanLevel level) => level switch
     {
