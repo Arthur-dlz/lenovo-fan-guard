@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using LenovoFanGuard.Core.Control;
 using LenovoFanGuard.Core.Hardware;
 using Xunit;
 
@@ -344,6 +345,33 @@ public sealed class EnergyDrvFanControllerTests
             TimeSpan.FromHours(4));
 
         Assert.Equal(TimeSpan.FromHours(4), controller.MaxCoolingSafetyTimeout);
+    }
+
+    [Fact]
+    public void Constructor_SafetyTimeoutBounds_MatchSanitizerConstants()
+    {
+        // 四点探针：把 controller 的 2–4h 行为边界与 ThermalPolicyConfigSanitizer 公开常量
+        // 锁成同源——controller 私有常量向外漂移会让 Max+1tick 被接受，向内漂移会让 Min 被拒绝。
+        var min = new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            new FakeTimeProvider(),
+            ThermalPolicyConfigSanitizer.MinForceMaxTimeout);
+        Assert.Equal(ThermalPolicyConfigSanitizer.MinForceMaxTimeout, min.MaxCoolingSafetyTimeout);
+
+        var max = new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            new FakeTimeProvider(),
+            ThermalPolicyConfigSanitizer.MaxForceMaxTimeout);
+        Assert.Equal(ThermalPolicyConfigSanitizer.MaxForceMaxTimeout, max.MaxCoolingSafetyTimeout);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            new FakeTimeProvider(),
+            ThermalPolicyConfigSanitizer.MinForceMaxTimeout - TimeSpan.FromTicks(1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EnergyDrvFanController(
+            new FakeEnergyDrvTransport(),
+            new FakeTimeProvider(),
+            ThermalPolicyConfigSanitizer.MaxForceMaxTimeout + TimeSpan.FromTicks(1)));
     }
 
     [Fact]

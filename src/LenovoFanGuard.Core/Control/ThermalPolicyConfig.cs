@@ -33,7 +33,10 @@ public sealed class ThermalPolicyConfig
     /// <summary>低温持续秒数（迟滞防抖），默认 5。</summary>
     public int LowDwellSeconds { get; set; } = 5;
 
-    /// <summary>手动强制强冷的安全超时，默认 3 小时（建议可配 2–4h）。</summary>
+    /// <summary>
+    /// 手动强制强冷的安全超时，默认 3 小时（允许 2–4h；状态机在开窗时读取并校验，
+    /// 越界抛 <see cref="ArgumentOutOfRangeException"/>）。
+    /// </summary>
     public TimeSpan ForceMaxTimeout { get; set; } = TimeSpan.FromHours(3);
 
     /// <summary>无管理员降级触发：GetSystemTimes CPU 占用率阈值（%），默认 85，可配。</summary>

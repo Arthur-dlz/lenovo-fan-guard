@@ -235,4 +235,92 @@ public sealed class ThermalPolicyEngineTests
         Assert.Equal(ThermalMode.Auto, engine.Mode);
         Assert.True(engine.ForceMaxTimedOut);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void SetMode_ForceMax_OutOfRangeTimeout_ThrowsAndDoesNotStartWindow(int hours)
+    {
+        var config = new ThermalPolicyConfig { ForceMaxTimeout = TimeSpan.FromHours(hours) };
+        var engine = new ThermalPolicyEngine(config, new FakeTimeProvider());
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => engine.SetMode(ThermalMode.ForceMax));
+
+        // 校验失败不得留下窗口痕迹：模式仍是 Auto、窗口未关闭、无剩余时限。
+        Assert.Equal(ThermalMode.Auto, engine.Mode);
+        Assert.Equal(FanLevel.DytcPerformance, engine.CurrentLevel);
+        Assert.False(engine.ForceMaxWindowClosed);
+        Assert.False(engine.ForceMaxTimedOut);
+        Assert.Null(engine.RemainingForceMaxTime);
+
+        // 校验读的是开窗当时的 config 值：同一实例修正到 3h 后可重试成功。
+        config.ForceMaxTimeout = TimeSpan.FromHours(3);
+        engine.SetMode(ThermalMode.ForceMax);
+        Assert.Equal(ThermalMode.ForceMax, engine.Mode);
+        Assert.Equal(FanLevel.MaxCooling, engine.CurrentLevel);
+        Assert.Equal(TimeSpan.FromHours(3), engine.RemainingForceMaxTime);
+        Assert.False(engine.ForceMaxWindowClosed);
+    }
+
+    [Fact]
+    public void SetMode_ForceMax_FourHourTimeout_StartsAndTimesOutAtFourHours()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new ThermalPolicyEngine(
+            new ThermalPolicyConfig { ForceMaxTimeout = TimeSpan.FromHours(4) },
+            time);
+
+        engine.SetMode(ThermalMode.ForceMax);
+        Assert.Equal(TimeSpan.FromHours(4), engine.RemainingForceMaxTime);
+
+        time.Now += TimeSpan.FromHours(4) - TimeSpan.FromSeconds(0.1);
+        Assert.Null(engine.Advance(Hot(), 0.1));
+        Assert.Equal(ThermalMode.ForceMax, engine.Mode);
+
+        time.Now += TimeSpan.FromSeconds(0.1);
+        Assert.Equal(FanLevel.DytcPerformance, engine.Advance(Hot(), 0.1));
+        Assert.Equal(ThermalMode.Auto, engine.Mode);
+        Assert.True(engine.ForceMaxTimedOut);
+        Assert.True(engine.ForceMaxWindowClosed);
+    }
+
+    [Fact]
+    public void Advance_Auto_CustomThresholds_AreHonored()
+    {
+        var engine = new ThermalPolicyEngine(
+            new ThermalPolicyConfig { HighThresholdCelsius = 80, LowThresholdCelsius = 65 },
+            new FakeTimeProvider());
+
+        // 79°C：默认 75 阈值会触发，自定义 80 阈值下必须保持 DYTC。
+        Assert.Null(engine.Advance(Snapshot(package: 79.0), 10.0));
+        Assert.Equal(FanLevel.DytcPerformance, engine.CurrentLevel);
+
+        // 80°C 恰好命中高阈值，持续 3s 切强冷。
+        Assert.Null(engine.Advance(Snapshot(package: 80.0), 2.9));
+        Assert.Equal(FanLevel.MaxCooling, engine.Advance(Snapshot(package: 80.0), 0.1));
+
+        // 66°C：默认 60 阈值会回落，自定义 65 阈值下必须保持强冷。
+        Assert.Null(engine.Advance(Snapshot(package: 66.0), 10.0));
+        Assert.Equal(FanLevel.MaxCooling, engine.CurrentLevel);
+
+        // 65°C 恰好命中低阈值，持续 5s 后回落 DYTC 档（不是 NORMAL）。
+        Assert.Null(engine.Advance(Snapshot(package: 65.0), 4.9));
+        Assert.Equal(FanLevel.DytcPerformance, engine.Advance(Snapshot(package: 65.0), 0.1));
+        Assert.Equal(ThermalMode.Auto, engine.Mode);
+    }
+
+    [Fact]
+    public void Advance_ForceMaxWithinWindow_IgnoresTemperature()
+    {
+        var time = new FakeTimeProvider();
+        var engine = new ThermalPolicyEngine(new ThermalPolicyConfig(), time);
+        engine.SetMode(ThermalMode.ForceMax);
+
+        // ForceMax 窗口内只检查安全超时：高/低温快照都不得提前打断手动强冷。
+        Assert.Null(engine.Advance(Hot(), 10.0));
+        Assert.Null(engine.Advance(Cold(), 10.0));
+        Assert.Equal(ThermalMode.ForceMax, engine.Mode);
+        Assert.Equal(FanLevel.MaxCooling, engine.CurrentLevel);
+        Assert.Equal(TimeSpan.FromHours(3), engine.RemainingForceMaxTime);
+    }
 }

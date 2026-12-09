@@ -17,6 +17,9 @@ namespace LenovoFanGuard.Core.Control;
 /// 固定：退出 ForceMax（切 Auto/Normal）后再进入沿用原 deadline、不重开新窗口，窗口
 /// 耗尽后同样拒绝——总强冷时长始终受一次 <see cref="ThermalPolicyConfig.ForceMaxTimeout"/>
 /// 约束。自动高温兜底不受影响。
+/// 首次开窗时读取并校验当时的 <see cref="ThermalPolicyConfig.ForceMaxTimeout"/> 必须落在
+/// 2–4h（与 <see cref="ThermalPolicyConfigSanitizer"/> 公开常量同源）；越界抛
+/// <see cref="ArgumentOutOfRangeException"/> 且不置窗口标志，修正配置后同一实例可重试。
 /// </summary>
 public sealed class ThermalPolicyEngine
 {
@@ -77,6 +80,9 @@ public sealed class ThermalPolicyEngine
     /// 显式切换模式。ForceMax 的 deadline 自首次进入起固定：退出再进沿用原 deadline
     /// （不重开新窗口），窗口已耗尽或已因超时关闭时抛
     /// <see cref="InvalidOperationException"/>；已处于 ForceMax 时重申不重置 deadline。
+    /// 首次开窗时读取并校验当时的 <see cref="ThermalPolicyConfig.ForceMaxTimeout"/>
+    /// 必须落在 2–4h，越界抛 <see cref="ArgumentOutOfRangeException"/> 且不置窗口标志
+    /// （修正配置后同一实例可重试）；窗口一旦开始，运行中改配置不影响当前 deadline。
     /// Auto 常驻 DYTC 性能档，Normal 归还 EC。
     /// </summary>
     public void SetMode(ThermalMode mode)
@@ -98,8 +104,19 @@ public sealed class ThermalPolicyEngine
 
                 if (!_forceMaxWindowStarted)
                 {
-                    // 首次进入：从现在起算完整窗口。
-                    _forceMaxDeadline = _time.GetUtcNow() + _config.ForceMaxTimeout;
+                    // 首次进入：从现在起算完整窗口。校验读的是开窗当时的 config 值；
+                    // 越界抛异常且不置窗口标志，修正配置后同一实例可重试。
+                    var timeout = _config.ForceMaxTimeout;
+                    if (timeout < ThermalPolicyConfigSanitizer.MinForceMaxTimeout
+                        || timeout > ThermalPolicyConfigSanitizer.MaxForceMaxTimeout)
+                    {
+                        throw new ArgumentOutOfRangeException(
+                            nameof(ThermalPolicyConfig.ForceMaxTimeout),
+                            timeout,
+                            "强冷安全超时必须落在 2–4 小时。");
+                    }
+
+                    _forceMaxDeadline = _time.GetUtcNow() + timeout;
                     _forceMaxWindowStarted = true;
                 }
                 else if (_time.GetUtcNow() >= _forceMaxDeadline)
