@@ -104,6 +104,20 @@ public sealed class TelemetryTests
         Assert.Equal(100, usage);
     }
 
+    [Fact]
+    public void Sampler_IdleDeltaExceedsBusyDelta_ReturnsFalseWithoutUsage()
+    {
+        var sampler = new SystemTimesCpuUsageSampler(new QueueSystemTimesSource(
+            Sample(1000, 2000, 1000),
+            Sample(2000, 2100, 1000)));
+
+        Assert.False(sampler.TryGetUsagePercent(out _)); // 建基线
+        // Δidle=1000 > Δkernel+Δuser=100：不可信源，走 SystemTimesCpuUsageSampler.cs:53-56
+        // 的守卫返回 false，usage 保持 0（不给出负占用率）。
+        Assert.False(sampler.TryGetUsagePercent(out var usage));
+        Assert.Equal(0, usage);
+    }
+
     [Theory]
     [InlineData(1000UL, 2000UL, 1000UL)]
     [InlineData(0UL, 0UL, 0UL)]
@@ -214,6 +228,25 @@ public sealed class TelemetryTests
         Assert.Equal(42.0, snapshot.CpuUsagePercent);
         Assert.True(snapshot.IsThermalThrottling);
         Assert.Equal(TelemetrySource.LibreHardwareMonitor, snapshot.Source);
+        Assert.Equal(0, fallback.Calls);
+    }
+
+    [Fact]
+    public void Fallback_ReturnsPrimary_WhenOnlyMaxCoreTemperaturePresent()
+    {
+        var primarySnapshot = new TelemetrySnapshot(
+            null, 68.0, 35.5, 42.0, false, TelemetrySource.LibreHardwareMonitor);
+        var primary = new StubTelemetryProvider(() => primarySnapshot);
+        var fallback = new StubTelemetryProvider(() => FallbackSnapshot());
+        var provider = new FallbackTelemetryProvider(primary, fallback);
+
+        // Package 温度缺失但 Core Max 有值也必须保留主快照：锁 FallbackTelemetryProvider.cs:24-26
+        // 的 `Package is not null || MaxCore is not null` 两支；现有用例 Package 非空，
+        // 删掉 || 也不会红，本用例专门覆盖 Core Max 这一支。
+        Assert.True(provider.TryRead(out var snapshot));
+        Assert.Same(primarySnapshot, snapshot);
+        Assert.Null(snapshot.CpuPackageTemperatureCelsius);
+        Assert.Equal(68.0, snapshot.MaxCoreTemperatureCelsius);
         Assert.Equal(0, fallback.Calls);
     }
 

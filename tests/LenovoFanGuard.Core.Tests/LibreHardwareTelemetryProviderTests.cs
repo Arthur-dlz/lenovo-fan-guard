@@ -111,6 +111,28 @@ public sealed class LibreHardwareTelemetryProviderTests
     }
 
     [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    public void TryRead_ThrottlingSensorWithNonPositiveValue_DoesNotSetThrottling(double value)
+    {
+        var probe = new FakeLibreHardwareProbe
+        {
+            Readings = new[]
+            {
+                Temperature("CPU Package", 65.0),
+                Temperature("CPU Throttling", value),
+            },
+        };
+        var provider = new LibreHardwareTelemetryProvider(probe);
+
+        Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
+        // 只认 > 0（LibreHardwareTelemetryProvider.cs:90）：0/-1 是无效/无符号读数，
+        // 不推断降频。
+        Assert.False(snapshot.IsThermalThrottling);
+    }
+
+    [Theory]
     [InlineData("Tctl", 70.0)]
     [InlineData("GPU Core", 30.0)]
     public void TryRead_WithOnlyUnmappedSensors_ReturnsFalseWithNullSnapshot(string name, double value)
