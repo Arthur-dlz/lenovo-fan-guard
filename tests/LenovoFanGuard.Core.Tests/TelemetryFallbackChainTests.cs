@@ -80,6 +80,7 @@ public sealed class TelemetryFallbackChainTests
         // 首次只建立 GetSystemTimes 基线；第二次给出占用率降级快照。
         Assert.False(chain.TryRead(out _));
         Assert.True(chain.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
 
         Assert.Equal(TelemetrySource.SystemTimesFallback, snapshot.Source);
         Assert.Null(snapshot.CpuPackageTemperatureCelsius);
@@ -96,6 +97,7 @@ public sealed class TelemetryFallbackChainTests
 
         // 前置确认：LHM Provider 自身可用（功耗非空），但温度缺失。
         Assert.True(primary.TryRead(out var primarySnapshot));
+        Assert.NotNull(primarySnapshot);
         Assert.Equal(20.0, primarySnapshot.PackagePowerWatts);
         Assert.Null(primarySnapshot.CpuPackageTemperatureCelsius);
 
@@ -106,6 +108,7 @@ public sealed class TelemetryFallbackChainTests
 
         Assert.False(chain.TryRead(out _));
         Assert.True(chain.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
 
         // “整体切换、不合并”：降级快照里主源的功耗必须被丢弃。
         Assert.Equal(TelemetrySource.SystemTimesFallback, snapshot.Source);

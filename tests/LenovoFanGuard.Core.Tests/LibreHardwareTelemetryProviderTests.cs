@@ -59,6 +59,7 @@ public sealed class LibreHardwareTelemetryProviderTests
         var provider = new LibreHardwareTelemetryProvider(probe);
 
         Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
 
         Assert.Equal(TelemetrySource.LibreHardwareMonitor, snapshot.Source);
         Assert.Equal(71.5, snapshot.CpuPackageTemperatureCelsius);
@@ -87,6 +88,7 @@ public sealed class LibreHardwareTelemetryProviderTests
         var provider = new LibreHardwareTelemetryProvider(probe);
 
         Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
         Assert.Equal(70.0, snapshot.MaxCoreTemperatureCelsius);
     }
 
@@ -104,6 +106,7 @@ public sealed class LibreHardwareTelemetryProviderTests
         var provider = new LibreHardwareTelemetryProvider(probe);
 
         Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
         Assert.True(snapshot.IsThermalThrottling);
     }
 

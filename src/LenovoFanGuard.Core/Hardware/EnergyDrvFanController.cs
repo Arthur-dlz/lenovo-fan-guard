@@ -156,7 +156,15 @@ public sealed class EnergyDrvFanController : IFanController
     /// <inheritdoc />
     public void RestoreDefault()
     {
-        RestoreDefaultCore();
+        try
+        {
+            RestoreDefaultCore();
+        }
+        catch
+        {
+            // 兜底路径不得抛：设备缺失/拔出时会失败，由调用方的直连 NORMAL 写或进程退出兜底。
+        }
+
         MaxCoolingTimedOut = false;
     }
 

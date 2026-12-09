@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          if ($version -notmatch '^\d+\.\d+\.\d+') {
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "tag '$env:GITHUB_REF_NAME' 不是 vX.Y.Z 形式，无法生成版本号"
           }
           "VERSION=$version" >> $env:GITHUB_ENV
@@ -61,7 +61,7 @@ jobs:
           -p:PublishTrimmed=false
           -p:DebugType=None
           -p:DebugSymbols=false
-          -p:Version=${{ env.VERSION }}
+          -p:Version=$env:VERSION
           -o out/win-x64
       - name: Assert single exe
         shell: pwsh
@@ -80,7 +80,7 @@ jobs:
         with:
           name: LenovoFanGuard-win-x64
           path: out/win-x64/LenovoFanGuard.App.exe
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: out/win-x64/LenovoFanGuard.App.exe
           generate_release_notes: true

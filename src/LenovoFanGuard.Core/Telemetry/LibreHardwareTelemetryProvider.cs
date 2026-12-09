@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace LenovoFanGuard.Core.Telemetry;
 
 /// <summary>
@@ -20,9 +22,9 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
         _probe = probe;
     }
 
-    public bool TryRead(out TelemetrySnapshot snapshot)
+    public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
     {
-        snapshot = default!;
+        snapshot = null;
         if (_disposed)
         {
             return false;
@@ -109,7 +111,7 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
         }
         catch
         {
-            snapshot = default!;
+            snapshot = null;
             return false;
         }
     }

@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace LenovoFanGuard.Core.Telemetry;
 
 /// <summary>
@@ -17,7 +19,7 @@ public sealed class FallbackTelemetryProvider : ITelemetryProvider
         _fallback = fallback;
     }
 
-    public bool TryRead(out TelemetrySnapshot snapshot)
+    public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
     {
         if (_primary.TryRead(out var primarySnapshot) &&
             (primarySnapshot.CpuPackageTemperatureCelsius is not null ||
@@ -33,7 +35,7 @@ public sealed class FallbackTelemetryProvider : ITelemetryProvider
             return true;
         }
 
-        snapshot = default!;
+        snapshot = null;
         return false;
     }
 }

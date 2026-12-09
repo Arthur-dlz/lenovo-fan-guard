@@ -21,8 +21,15 @@ public sealed class SleepGuardTests
 
         public bool ThrowOnRelease { get; set; }
 
+        public bool ThrowOnEnable { get; set; }
+
         public void SetExecutionState(uint flags)
         {
+            if (ThrowOnEnable && flags == ExecutionStateFlags.KeepAwake)
+            {
+                throw new InvalidOperationException("simulated enable failure");
+            }
+
             if (ThrowOnRelease && flags == ExecutionStateFlags.Release)
             {
                 throw new InvalidOperationException("simulated release failure");
@@ -30,6 +37,19 @@ public sealed class SleepGuardTests
 
             Calls.Add(flags);
         }
+    }
+
+    [Fact]
+    public void Enable_WhenApiThrows_PropagatesAndStaysInactive()
+    {
+        // Win32 失败不得把 IsActive 误报为 true：Enable 只在写入成功后置活跃。
+        var api = new RecordingExecutionStateApi { ThrowOnEnable = true };
+        using var guard = new ExecutionStateSleepGuard(api);
+
+        Assert.Throws<InvalidOperationException>(() => guard.Enable());
+
+        Assert.False(guard.IsActive);
+        Assert.Empty(api.Calls);
     }
 
     [Fact]

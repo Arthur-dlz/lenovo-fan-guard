@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using LenovoFanGuard.Core.Telemetry;
 using Xunit;
 
@@ -38,11 +39,11 @@ public sealed class TelemetryTests
     {
         public int Calls { get; private set; }
 
-        public bool TryRead(out TelemetrySnapshot snapshot)
+        public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
         {
             Calls++;
             var result = read();
-            snapshot = result ?? default!;
+            snapshot = result;
             return result is not null;
         }
     }
@@ -174,6 +175,7 @@ public sealed class TelemetryTests
 
         Assert.False(provider.TryRead(out _));
         Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
 
         Assert.Equal(TelemetrySource.SystemTimesFallback, snapshot.Source);
         Assert.Null(snapshot.CpuPackageTemperatureCelsius);
@@ -203,6 +205,7 @@ public sealed class TelemetryTests
         var provider = new FallbackTelemetryProvider(primary, fallback);
 
         Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
 
         Assert.Same(primarySnapshot, snapshot);
         Assert.Equal(62.0, snapshot.CpuPackageTemperatureCelsius);

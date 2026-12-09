@@ -21,11 +21,33 @@ public interface IFanController
     /// <summary>当前实际档位（以最近一次成功写入为准）。</summary>
     FanLevel CurrentLevel { get; }
 
-    /// <summary>切换档位；实现负责 EC 翻转延迟（实测 100–200ms）容错。</summary>
+    /// <summary>强冷是否因安全超时被强制回落（最近一次 Tick/RestoreDefault 后有效）。</summary>
+    bool MaxCoolingTimedOut { get; }
+
+    /// <summary>
+    /// 强冷剩余安全时限：非 <see cref="FanLevel.MaxCooling"/> 返回 null，已到期返回
+    /// <see cref="TimeSpan.Zero"/>。只读，不写设备，供仪表盘显示倒计时。
+    /// </summary>
+    TimeSpan? RemainingMaxCoolingTime { get; }
+
+    /// <summary>
+    /// 切换档位；实现负责 EC 翻转延迟（实测 100–200ms）容错。
+    /// 写入失败时实现抛异常（不吞），此时 <see cref="CurrentLevel"/> 仍为上一次成功写入的值，
+    /// 硬件可能已停在中途态——调用方必须把异常视为「档位未生效」并走安全兜底。
+    /// </summary>
     void SetLevel(FanLevel level);
 
     /// <summary>
+    /// 由调用方按固定间隔（CLI/托盘约 500ms–1s）驱动：强冷满 8.95s 续保一次、
+    /// DYTC 满 30s 重发 SET、到达强冷安全时限强制回落。不调用本方法则
+    /// <see cref="FanLevel.MaxCooling"/> 的限时不会生效。
+    /// </summary>
+    void Tick();
+
+    /// <summary>
     /// 强制回落 EC 自主控制（NORMAL(0)），用于退出/异常安全兜底。
+    /// 实现必须幂等且<b>不得抛异常</b>（设备缺失/拔出时尽力而为，调用方的直连
+    /// NORMAL 写或进程退出兜底接管），避免在 finally/catch 中掩盖原始异常。
     /// DYTC 初始档回写由 <see cref="IEnergyDrvTransport.RestoreDytcPerformance(uint)"/> 负责：
     /// 启动时 GET 读到初始档才写回；没读到则不写任何 DYTC 值（只停续保）。
     /// </summary>

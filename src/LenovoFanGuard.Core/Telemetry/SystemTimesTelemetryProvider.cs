@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace LenovoFanGuard.Core.Telemetry;
 
 /// <summary>基于 <c>GetSystemTimes</c> 的 CPU 占用率降级遥测源（温度/功耗不可用）。</summary>
@@ -14,7 +16,7 @@ public sealed class SystemTimesTelemetryProvider : ITelemetryProvider
         _sampler = new SystemTimesCpuUsageSampler(source);
     }
 
-    public bool TryRead(out TelemetrySnapshot snapshot)
+    public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
     {
         if (_sampler.TryGetUsagePercent(out var usagePercent))
         {
@@ -28,7 +30,7 @@ public sealed class SystemTimesTelemetryProvider : ITelemetryProvider
             return true;
         }
 
-        snapshot = default!;
+        snapshot = null;
         return false;
     }
 }
