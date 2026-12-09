@@ -46,7 +46,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly CancellationTokenSource _telemetryCts = new();
     private readonly Task _telemetryTask;
     private readonly object _snapshotGate = new();
-    private readonly object _shutdownGate = new();
+    private readonly ShutdownCoordinator _shutdown = new();
     private readonly bool _hasInitialDytc;
     private readonly uint _initialDytcMode;
     private readonly IEnergyDrvTransport _controllerTransport;
@@ -57,7 +57,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _telemetryFailing;
     private bool _telemetryFellBack;
     private int _pendingTelemetryTransition;
-    private bool _shutDown;
     private bool _timeoutNotified;
     private DateTimeOffset _lastPolicyEvaluation = DateTimeOffset.UtcNow;
     private Icon? _currentIcon;
@@ -142,6 +141,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// <summary>异常/关机路径的最小兜底：回写 NORMAL 与初始 DYTC 档，不碰 UI 资源。</summary>
     internal void EmergencyShutdown()
     {
+        // 冻结 tick/菜单等后续改档，确保下面的安全回写不被覆盖；本调用幂等。
+        _shutdown.BeginSessionEnding();
+
         try
         {
             _controller.RestoreDefault();
@@ -233,13 +235,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return item;
     }
 
-    private void OnTimerTick(object? sender, EventArgs e)
-    {
-        if (_shutDown)
-        {
-            return;
-        }
+    private void OnTimerTick(object? sender, EventArgs e) => _shutdown.TryRunTimerTick(HandleTimerTick);
 
+    private void HandleTimerTick()
+    {
         if (_startupNotice is { } notice)
         {
             _startupNotice = null;
@@ -268,6 +267,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void HandleSafetyTimeout()
     {
+        if (_shutdown.IsStopping)
+        {
+            return;
+        }
+
         // 先记本地已提示：controller.SetLevel/RestoreDefault 都会清 MaxCoolingTimedOut。
         _timeoutNotified = true;
         _config.Mode = ThermalMode.Auto;
@@ -276,7 +280,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         try
         {
-            _controller.SetLevel(FanLevel.DytcPerformance);
+            if (!_shutdown.TryRunHardwareWrite(() => _controller.SetLevel(FanLevel.DytcPerformance)))
+            {
+                return;
+            }
         }
         catch
         {
@@ -466,7 +473,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         try
         {
-            ApplyModeLevel(mode);
+            if (!_shutdown.TryRunHardwareWrite(() => ApplyModeLevel(mode)))
+            {
+                return false;
+            }
         }
         catch (Exception ex)
         {
@@ -505,13 +515,24 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void SetForceMaxTimeout(TimeSpan timeout)
     {
-        // 先建好新控制器并在局部变量上切档，全部成功后才替换字段；
-        // 中途失败则旧控制器（含当前档位与续保）原样保留，不出现“控制器已换、配置未换”的撕裂。
-        EnergyDrvFanController newController;
+        // 整个“换控制器 + 切档 + 换配置”在同一闸门内完成：收尾开始后直接放弃，
+        // 且不会出现“控制器已换、配置未换”的撕裂（新控制器先在局部变量上切档）。
+        bool applied;
         try
         {
-            newController = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: timeout);
-            ApplyModeLevel(newController, _config.Mode);
+            applied = _shutdown.TryRunHardwareWrite(() =>
+            {
+                var newController = new EnergyDrvFanController(
+                    _controllerTransport,
+                    maxCoolingSafetyTimeout: timeout);
+                ApplyModeLevel(newController, _config.Mode);
+                _controller = newController;
+                _config.ForceMaxTimeout = timeout;
+                _timeoutNotified = false;
+                _policy.Reset();
+                _lastPolicyEvaluation = DateTimeOffset.UtcNow;
+                TrySave();
+            });
         }
         catch (Exception ex)
         {
@@ -519,12 +540,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        _controller = newController;
-        _config.ForceMaxTimeout = timeout;
-        _timeoutNotified = false;
-        _policy.Reset();
-        _lastPolicyEvaluation = DateTimeOffset.UtcNow;
-        TrySave();
+        if (!applied)
+        {
+            return;
+        }
+
         UpdateMenuState();
         ShowBalloon("强冷安全超时", $"已设置为 {timeout.TotalHours:0} 小时（ForceMax 从本次起生效）。", ToolTipIcon.Info);
     }
@@ -667,7 +687,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// </summary>
     private async Task RefreshStartupTaskStateAsync()
     {
-        if (_shutDown || _startupTaskBusy || _startupTaskQueryInFlight)
+        if (_shutdown.IsShuttingDown || _startupTaskBusy || _startupTaskQueryInFlight)
         {
             return;
         }
@@ -676,7 +696,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             var registered = await Task.Run(StartupTaskHelper.IsRegistered);
-            if (_shutDown || _startupTaskBusy)
+            if (_shutdown.IsShuttingDown || _startupTaskBusy)
             {
                 return;
             }
@@ -696,7 +716,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private async Task ToggleStartupTaskAsync()
     {
-        if (_shutDown)
+        if (_shutdown.IsShuttingDown)
         {
             return;
         }
@@ -706,7 +726,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         try
         {
             var result = await Task.Run(StartupTaskHelper.Toggle);
-            if (_shutDown)
+            if (_shutdown.IsShuttingDown)
             {
                 return;
             }
@@ -720,7 +740,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            if (!_shutDown)
+            if (!_shutdown.IsShuttingDown)
             {
                 ShowBalloon("开机静默自启设置失败", ex.Message, ToolTipIcon.Error);
             }
@@ -728,7 +748,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         finally
         {
             _startupTaskBusy = false;
-            if (!_shutDown)
+            if (!_shutdown.IsShuttingDown)
             {
                 _startupTaskItem.Enabled = true;
             }
@@ -930,6 +950,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void OnSessionEnding(object? sender, SessionEndingEventArgs e)
     {
+        // 先冻结 tick/菜单等后续改档，保证下面的 NORMAL/DYTC 回写不被覆盖；
+        // 只置会话结束标志，不置关闭标志——UI 线程仍要能进 Shutdown() 完成清理。
+        _shutdown.BeginSessionEnding();
+
         // SystemEvents.SessionEnding 不保证 UI 线程：这里只做线程无关的硬件兜底（NORMAL/DYTC 回写）。
         // UI 收尾交给 UI 线程的 ApplicationExit/ExitThreadCore（Shutdown 幂等），
         // 避免跨线程 Stop/Close/Dispose 托盘与窗口导致残留或死锁。
@@ -955,14 +979,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// <summary>幂等退出：停轮询 → 等遥测 → 关窗口 → ForceMax 回落 Auto → NORMAL → 释放资源。</summary>
     private void Shutdown()
     {
-        lock (_shutdownGate)
+        if (!_shutdown.TryBeginShutdown())
         {
-            if (_shutDown)
-            {
-                return;
-            }
-
-            _shutDown = true;
+            return;
         }
 
         try
