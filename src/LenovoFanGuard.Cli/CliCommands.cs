@@ -349,7 +349,7 @@ internal static class CliCommands
                 $"hold={minutes}min");
             Console.WriteLine(
                 "Event 506 核查（需息屏 5+ 分钟后人工执行）：" +
-                "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Kernel-Power';Id=506}");
+                "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power'; Id=506}");
             Thread.Sleep(TimeSpan.FromMinutes(minutes));
             Console.WriteLine("sleepGuard=releasing");
             return 0;

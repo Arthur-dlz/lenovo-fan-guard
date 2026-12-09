@@ -25,8 +25,11 @@ v1.0 应用层已落地：
 
 - 蓝图 §2 目录树中的 `ThermalPolicyEngine` **已落地并有单测**（`src/LenovoFanGuard.Core/Control/ThermalPolicyEngine.cs`，
   三级状态机 + ForceMax 限时窗口，t1 收口）；但托盘**尚未接线**：App 仍直接用
-  `AutoThermalPolicy` + `EnergyDrvFanController`（75/60°C 阈值、3/5s 迟滞、温度缺失按 CPU 占用兜底），
-  两条路径语义一致，状态机收编留待后续。本文档不宣称托盘已跑在 `ThermalPolicyEngine` 上。
+  `AutoThermalPolicy` + `EnergyDrvFanController`（75/60°C 阈值、3/5s 迟滞、温度缺失按 CPU 占用兜底）。
+  **两者语义并不等价**：`ThermalPolicyEngine` 在 3h 窗口耗尽后置 `ForceMaxWindowClosed`
+  并永久拒绝重开；托盘的 `EnergyDrvFanController` 每次 `SetLevel(MaxCooling)` 都会重算
+  3h deadline（超时后重新选择 ForceMax 可再开一个新窗口）。状态机收编（含窗口关闭语义）
+  留待后续。本文档不宣称托盘已跑在 `ThermalPolicyEngine` 上。
 - S0 的 Event 506：挂机护航持旗窗口（约 8 分钟）内计数为 0，但「息屏 5+ 分钟」对照实验
   仍未做（见 `docs/t5-实机验证记录.md`、`docs/HARDWARE-PROTOCOL.md` §4）。
 - 实机观察到强冷停止续保后固件未按文档「约 9 秒自动回落」（本机基线即 FAST，10s/30s/54s
@@ -51,7 +54,7 @@ dotnet build LenovoFanGuard.sln -c Release
 dotnet test LenovoFanGuard.sln -c Release --no-build
 ```
 
-测试工程只有 `tests/LenovoFanGuard.Core.Tests` 一个（当前 203 个用例，2026-12-09 实测）；
+测试工程只有 `tests/LenovoFanGuard.Core.Tests` 一个（当前 215 个用例，2026-12-09 全量实测）；
 它通过 ProjectReference 同时覆盖 CLI 的参数解析与退出码契约（t5 起）。App 的 WinForms 行为
 （托盘/护屏/仪表盘/计划任务）没有自动化 UI 测试，`dotnet test LenovoFanGuard.sln` 的实际覆盖
 是 Core 层 + CLI 解析，与 CI 的 Test 步骤口径一致。
@@ -92,8 +95,8 @@ dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
 - 退出码：`0` 成功 / `2` 用法错误 / `3` notCovered（设备缺失、无权限、Win32 失败）/ `1` 意外。
 - 所有写档命令带 try/finally 与 Ctrl+C/进程退出兜底回写；仍建议一次只跑一条，先看 `--help`。
 - 核查 S0 Event 506 的正确口径：`LogName="System"; ProviderName="Microsoft-Windows-Kernel-Power"; Id=506`。
-  CLI `sleepguard` 内联提示曾把 Provider 名填给 `LogName`（照抄会报参数错误），
-  详见 `docs/t5-实机验证记录.md`。
+  CLI `sleepguard` 内联提示已使用同一正确口径（历史上曾把 Provider 名填给 `LogName`，
+  见 `docs/t5-实机验证记录.md`）。
 
 ## 支持机型
 
