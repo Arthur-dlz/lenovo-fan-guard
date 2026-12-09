@@ -36,20 +36,22 @@ internal static class StartupTaskHelper
             return new StartupTaskResult(false, false, error ?? "无法定位当前可执行文件，未注册自启任务。");
         }
 
+        var userId = WindowsIdentity.GetCurrent().Name;
         var tempPath = Path.GetTempFileName();
         try
         {
             // 计划任务 XML 用 UTF-16（带 BOM）+ encoding="UTF-16"，schtasks 按声明解析。
             File.WriteAllText(
                 tempPath,
-                StartupTaskXml.Build(executable, WindowsIdentity.GetCurrent().Name),
+                StartupTaskXml.Build(executable, userId),
                 Encoding.Unicode);
             var result = Execute("/Create", "/TN", TaskName, "/XML", tempPath, "/F");
             return result is { ExitCode: 0 }
                 ? new StartupTaskResult(
                     true,
                     true,
-                    $"已注册开机静默自启任务 {TaskName}（登录时以最高权限启动，无 UAC 弹窗）。")
+                    $"已注册开机静默自启任务 {TaskName}（用户 {userId}，程序 {executable}；" +
+                    "登录时以最高权限启动，无 UAC 弹窗）。")
                 : new StartupTaskResult(false, IsRegistered(), DescribeFailure("注册失败", result));
         }
         finally

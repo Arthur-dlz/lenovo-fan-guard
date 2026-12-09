@@ -2,8 +2,9 @@ namespace LenovoFanGuard.App;
 
 /// <summary>
 /// 纯黑护屏窗体：覆盖全部虚拟屏的无边框顶层黑底窗口，任意键或鼠标移动关闭。
-/// 只做视觉黑屏，不读硬件、不持有 SleepGuard；阻断 Event 506 由托盘在打开前
-/// 确保 <c>ExecutionStateSleepGuard</c> 处于 ES_DISPLAY_REQUIRED 生效状态。
+/// 显示期间隐藏光标（线程级显示计数器，关闭/释放时配平恢复），只做视觉黑屏，
+/// 不读硬件、不持有 SleepGuard；阻断 Event 506 由托盘在打开前确保
+/// <c>ExecutionStateSleepGuard</c> 处于 ES_DISPLAY_REQUIRED 生效状态。
 /// </summary>
 internal sealed class BlackoutScreenForm : Form
 {
@@ -11,6 +12,7 @@ internal sealed class BlackoutScreenForm : Form
     private static readonly TimeSpan MouseArmDelay = TimeSpan.FromMilliseconds(300);
 
     private readonly DateTime _armedAt = DateTime.UtcNow;
+    private bool _cursorHidden;
 
     public BlackoutScreenForm()
     {
@@ -35,8 +37,49 @@ internal sealed class BlackoutScreenForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        HideCursor();
         Activate();
         BringToFront();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        // Close 路径：与 Dispose 路径共用幂等恢复，避免漏 Show 或双重 Show。
+        ShowCursorIfHidden();
+        base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        // 直接 Dispose（未经 Close）也必须恢复；_cursorHidden 保证与 OnFormClosed 配平。
+        if (disposing)
+        {
+            ShowCursorIfHidden();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void HideCursor()
+    {
+        if (_cursorHidden)
+        {
+            return;
+        }
+
+        System.Windows.Forms.Cursor.Hide();
+        _cursorHidden = true;
+    }
+
+    private void ShowCursorIfHidden()
+    {
+        if (!_cursorHidden)
+        {
+            return;
+        }
+
+        System.Windows.Forms.Cursor.Show();
+        _cursorHidden = false;
     }
 
     private void CloseIfArmed()
