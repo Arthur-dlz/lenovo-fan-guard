@@ -191,14 +191,11 @@ internal static class CliCommands
                     Thread.Sleep(500);
                 }
 
-                // 先摘急停钩子再观察：若仍挂着 controller.RestoreDefault，Ctrl+C/ProcessExit
-                // 的急停会先写 NORMAL，把「人为恢复」误记成「固件自动回落」——先恢复再观察
-                // 等于证据污染。摘钩后的观察窗口（≤30s）内 Ctrl+C 仍会走 Program.cs 的
-                // CancelKeyPress → RunEmergencyRestore()，但钩子已为 null，在
-                // RunEmergencyRestore 内直接 no-op（不写任何档位）；该窗口的兜底依赖 finally
-                // 与固件约 9s 自动回落，有界，不构成 24×7 遗留 FAST 风险。
+                // 观察期保留急停钩子：正常完成时钩子不触发，读数不受污染；一旦 Ctrl+C/ProcessExit
+                // 触发，急停写 NORMAL 是必要的安全兜底——Program.cs 的 CancelKeyPress 不设
+                // e.Cancel = true，进程会直接终止、finally 不执行；若此时钩子已摘，FAST 将遗留。
+                // 摘钩只在 finally 做，正常路径的「固件自动回落」读数在钩子未触发时采集。
                 Console.WriteLine("续保已停止，轮询等待固件自动回落 NORMAL(133)，上限 30s…");
-                ClearEmergencyRestore();
                 var fallbackStart = DateTime.UtcNow;
                 var state = transport.ReadMaxCoolingState();
                 while (state != EnergyDrvProtocol.MaxCoolingStateNormal
@@ -209,9 +206,21 @@ internal static class CliCommands
                 }
 
                 var fallbackElapsed = DateTime.UtcNow - fallbackStart;
-                Console.WriteLine(state == EnergyDrvProtocol.MaxCoolingStateNormal
-                    ? $"stateAfterStop={state} (NORMAL) fallback={fallbackElapsed.TotalSeconds:0.0}s"
-                    : $"stateAfterStop={state} fallback=timeout(30s)");
+                if (state == EnergyDrvProtocol.MaxCoolingStateNormal)
+                {
+                    Console.WriteLine(
+                        $"stateAfterStop={state} (NORMAL) fallback={fallbackElapsed.TotalSeconds:0.0}s");
+                }
+                else
+                {
+                    // 回落未验证不能静默成功：按 notCovered 退出（先例见 RunTelemetry）。
+                    // CLI 随后在 finally 兜底写回 NORMAL，之后的 maxcool-read 不再反映固件回落结果。
+                    Console.WriteLine(
+                        $"stateAfterStop={state} fallback=timeout(30s) elapsed={fallbackElapsed.TotalSeconds:0.0}s " +
+                        "notCovered: 30s 内未观察到固件自动回落；" +
+                        "CLI 随后兜底写回 NORMAL，之后读取不再反映固件回落结果");
+                    return NotCoveredExitCode;
+                }
             }
             finally
             {
