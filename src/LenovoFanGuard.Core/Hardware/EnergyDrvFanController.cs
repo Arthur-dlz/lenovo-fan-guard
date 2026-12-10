@@ -24,12 +24,19 @@ public sealed class EnergyDrvFanController : IFanController
     private DateTimeOffset _maxCoolingDeadline;
 
     /// <summary>
-    /// 强冷续保闩锁：安全时限已到且回落未成功时置位，锁住续保（24×7 红线）。
-    /// 仅 <see cref="SetLevel(FanLevel)"/> 成功路径清除（用户重新授权强冷）——
-    /// 不得复用 <see cref="MaxCoolingTimedOut"/>：它会被 public RestoreDefault 无条件清掉
-    /// （App 超时错误路径会调），守卫正确性不得依赖「没有别人调 RestoreDefault」。
+    /// 强冷续保闩锁：回落未成功（安全时限到期或外部 RestoreDefault 写失败）时置位，
+    /// 锁住续保（24×7 红线）。仅 <see cref="SetLevel(FanLevel)"/> 成功路径清除
+    /// （用户重新授权强冷）——不得复用 <see cref="MaxCoolingTimedOut"/>：它会被
+    /// public RestoreDefault 无条件清掉（App 超时错误路径会调），守卫正确性不得依赖
+    /// 「没有别人调 RestoreDefault」。
     /// </summary>
     private bool _maxCoolingRefreshLock;
+
+    /// <summary>
+    /// 回落失败后的退避重试时刻：与 <see cref="_maxCoolingDeadline"/>（安全时限）分离，
+    /// 退避不得推进 deadline——否则 RemainingMaxCoolingTime 违背「已到期返回 Zero」契约。
+    /// </summary>
+    private DateTimeOffset _maxCoolingRetryAfter;
 
     public EnergyDrvFanController() : this(new EnergyDrvTransport())
     {
@@ -132,29 +139,35 @@ public sealed class EnergyDrvFanController : IFanController
 
         if (CurrentLevel == FanLevel.MaxCooling)
         {
-            if (now >= _maxCoolingDeadline)
+            if (_maxCoolingRefreshLock)
             {
-                // 到期兜底不得抛：生产传输失败返回 false（EnergyDrvTransport 全 catch 返 bool，
-                // 设备拔出正是 false-return 路径），也可能抛（自定义传输）；统一调不抛的
-                // RestoreDefault()。安全超时标志置位必须在其后——RestoreDefault 内部会清该标志。
-                RestoreDefault();
-                MaxCoolingTimedOut = true;
-                if (CurrentLevel == FanLevel.MaxCooling)
+                // 回落失败锁定期（安全超时路径与外部 RestoreDefault 失败路径都会置锁）：
+                // 退避到期重试回落（best-effort 自愈），否则整拍零写；绝不走续保分支重拉
+                // FAST（24×7 红线），也避免写失败期每拍 EnsureWrite 抛异常刷气球。
+                // 闩锁仅 SetLevel 清除——外部调 RestoreDefault 不得解锁续保。
+                if (now >= _maxCoolingRetryAfter)
                 {
-                    // 回落未落到 EcAuto（设备拔出写失败）：推进 deadline 退避并锁住续保，
-                    // 恢复一次性兜底语义——不得每拍重跑 RestoreDefaultCore 无界重试写设备。
-                    _maxCoolingDeadline = now + MaxCoolingRefreshInterval;
-                    _maxCoolingRefreshLock = true;
+                    RestoreDefault();
+                }
+
+                // 超时状态如实暴露（锁不吞超时语义）：RestoreDefault 会清标志，
+                // 到期仍在强冷时重新置位。
+                if (CurrentLevel == FanLevel.MaxCooling && now >= _maxCoolingDeadline)
+                {
+                    MaxCoolingTimedOut = true;
                 }
 
                 return;
             }
 
-            if (_maxCoolingRefreshLock)
+            if (now >= _maxCoolingDeadline)
             {
-                // 安全时限已到且回落未成功：退避窗口内整拍零写，绝不走续保分支重拉 FAST
-                // （24×7 红线）。闩锁仅 SetLevel 清除——外部调 RestoreDefault（如 App 超时
-                // 错误路径清 MaxCoolingTimedOut）不得解锁续保。
+                // 到期兜底不得抛：生产传输失败返回 false（EnergyDrvTransport 全 catch 返 bool，
+                // 设备拔出正是 false-return 路径），也可能抛（自定义传输）；统一调不抛的
+                // RestoreDefault()。安全超时标志置位必须在其后——RestoreDefault 内部会清该标志。
+                // 回落失败时由 RestoreDefault 置续保闩锁并退避重试（见其尾部）。
+                RestoreDefault();
+                MaxCoolingTimedOut = true;
                 return;
             }
 
@@ -208,6 +221,15 @@ public sealed class EnergyDrvFanController : IFanController
         }
 
         MaxCoolingTimedOut = false;
+
+        if (CurrentLevel == FanLevel.MaxCooling)
+        {
+            // 回落未落到 EcAuto（写失败/设备拔出）：锁住续保并退避重试回落。
+            // 覆盖安全超时路径与外部调用（遥测失效兜底）——写失败期不得每拍 EnsureWrite
+            // 抛异常刷气球，设备恢复后也不得重拉 FAST 违背「离开强冷」意图。
+            _maxCoolingRefreshLock = true;
+            _maxCoolingRetryAfter = _time.GetUtcNow() + MaxCoolingRefreshInterval;
+        }
     }
 
     private void RestoreDefaultCore()

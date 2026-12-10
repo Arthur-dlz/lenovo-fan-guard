@@ -427,10 +427,48 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
-    public void Tick_AfterSafetyTimeout_WhenTransportThrows_AdvancesDeadlineForBackoff()
+    public void RestoreDefault_WhenNormalWriteFails_SubsequentTickDoesNotWriteOrThrow()
     {
-        // 抛异常形态（自定义传输）与 false-return 形态同语义：回落失败也必须退避推进
-        // deadline（否则 RemainingMaxCoolingTime 恒 Zero、每拍重进）。
+        // 非超时路径（遥测失效兜底等）外部 RestoreDefault 写失败：CurrentLevel 停 MaxCooling，
+        // 但不得落入续保分支——写失败期 EnsureWrite 每拍抛异常刷气球，设备恢复后重拉 FAST
+        // 更违背「离开强冷」兜底语义。必须锁住续保并退避重试回落。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        controller.RestoreDefault(); // 外部兜底：写失败，level 停 MaxCooling
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+
+        var callsBefore = transport.Calls.Count;
+        time.Now += TimeSpan.FromSeconds(9); // 退避到期：可重试回落，但不得走续保
+
+        var exception = Record.Exception(controller.Tick);
+
+        Assert.Null(exception); // 不得走 EnsureWrite 续保抛异常刷气球
+        Assert.DoesNotContain("fast", transport.Calls.Skip(callsBefore)); // 不重拉 FAST
+
+        // 短暂故障后设备恢复：退避窗口内零写，不重拉 FAST。
+        transport.WriteMaxCoolingSucceeds = true;
+        var callsAfterRetry = transport.Calls.Count;
+        time.Now += TimeSpan.FromMilliseconds(500);
+        Assert.Null(Record.Exception(controller.Tick));
+        Assert.Equal(callsAfterRetry, transport.Calls.Count);
+        Assert.DoesNotContain("fast", transport.Calls.Skip(callsAfterRetry));
+
+        // 退避到期重试回落：设备已恢复则自愈落 EcAuto（best-effort）。
+        time.Now += TimeSpan.FromSeconds(9);
+        Assert.Null(Record.Exception(controller.Tick));
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+    }
+
+    [Fact]
+    public void Tick_AfterSafetyTimeout_WhenTransportThrows_LocksRefreshAndRemainingStaysZero()
+    {
+        // 抛异常形态（自定义传输）与 false-return 形态同语义：回落失败锁住续保并退避重试；
+        // 且 RemainingMaxCoolingTime 保持文档契约——已到期返回 TimeSpan.Zero，
+        // 不得因退避把「已过安全时限」渲染成永远重来的倒计时。
         var time = new FakeTimeProvider();
         var transport = new FakeEnergyDrvTransport
         {
@@ -446,8 +484,12 @@ public sealed class EnergyDrvFanControllerTests
 
         Assert.True(controller.MaxCoolingTimedOut);
         Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
-        Assert.NotNull(controller.RemainingMaxCoolingTime);
-        Assert.True(controller.RemainingMaxCoolingTime > TimeSpan.Zero);
+        Assert.Equal(TimeSpan.Zero, controller.RemainingMaxCoolingTime);
+
+        var callsBefore = transport.Calls.Count;
+        time.Now += TimeSpan.FromMilliseconds(500);
+        Assert.Null(Record.Exception(controller.Tick));
+        Assert.Equal(callsBefore, transport.Calls.Count);
     }
 
     [Fact]
