@@ -128,7 +128,9 @@ internal static class StartupTaskHelper
         try
         {
             var acl = new DirectoryInfo(directory).GetAccessControl();
-            return UserWritableAcl.IsUserWritable(acl, WindowsIdentity.GetCurrent().User);
+            // t13 评审修-2：User+Groups 全量令牌组比对，INTERACTIVE 等令牌组写命中同判可写。
+            var identity = WindowsIdentity.GetCurrent();
+            return UserWritableAcl.IsUserWritable(acl, identity.User, identity.Groups?.OfType<SecurityIdentifier>());
         }
         catch
         {
@@ -143,7 +145,8 @@ internal static class StartupTaskHelper
         try
         {
             var acl = new FileInfo(file).GetAccessControl();
-            return UserWritableAcl.IsUserWritable(acl, WindowsIdentity.GetCurrent().User);
+            var identity = WindowsIdentity.GetCurrent();
+            return UserWritableAcl.IsUserWritable(acl, identity.User, identity.Groups?.OfType<SecurityIdentifier>());
         }
         catch
         {

@@ -16,6 +16,10 @@ namespace LenovoFanGuard.Core.Tests.Startup;
 [SupportedOSPlatform("windows")]
 public sealed class UserWritableAclTests
 {
+    // 真实 elevated 产物 owner=Administrators，不在白名单：固定 owner 使用例与属主判定解耦。
+    private static readonly SecurityIdentifier BuiltinAdministrators =
+        new(WellKnownSidType.BuiltinAdministratorsSid, null);
+
     [Fact]
     public void IsUserWritable_CurrentUserSidWriteAce_ReturnsTrue()
     {
@@ -24,6 +28,7 @@ public sealed class UserWritableAclTests
         var userSid = WindowsIdentity.GetCurrent().User;
         Assert.NotNull(userSid);
         var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
         acl.AddAccessRule(new FileSystemAccessRule(
             userSid, FileSystemRights.WriteData, AccessControlType.Allow));
 
@@ -38,6 +43,7 @@ public sealed class UserWritableAclTests
     {
         var userSid = WindowsIdentity.GetCurrent().User;
         var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
         acl.AddAccessRule(new FileSystemAccessRule(
             new SecurityIdentifier(sidType, null),
             FileSystemRights.Write,
@@ -52,6 +58,7 @@ public sealed class UserWritableAclTests
         var userSid = WindowsIdentity.GetCurrent().User;
         var unrelated = new SecurityIdentifier("S-1-5-21-111111111-222222222-333333333-1001");
         var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
         acl.AddAccessRule(new FileSystemAccessRule(
             unrelated, FileSystemRights.Write, AccessControlType.Allow));
 
@@ -64,6 +71,7 @@ public sealed class UserWritableAclTests
         var userSid = WindowsIdentity.GetCurrent().User;
         Assert.NotNull(userSid);
         var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
         acl.AddAccessRule(new FileSystemAccessRule(
             userSid, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
 
@@ -77,9 +85,67 @@ public sealed class UserWritableAclTests
         var userSid = WindowsIdentity.GetCurrent().User;
         Assert.NotNull(userSid);
         var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
         acl.AddAccessRule(new FileSystemAccessRule(
             userSid, FileSystemRights.Write | FileSystemRights.AppendData, AccessControlType.Allow));
 
         Assert.True(UserWritableAcl.IsUserWritable(acl, userSid));
+    }
+
+    [Theory]
+    [InlineData(FileSystemRights.DeleteSubdirectoriesAndFiles)]
+    [InlineData(FileSystemRights.ChangePermissions)]
+    [InlineData(FileSystemRights.TakeOwnership)]
+    public void IsUserWritable_AclManipulationRights_ReturnsTrue(FileSystemRights rights)
+    {
+        // t13 评审修-1：DELETE_CHILD 可顶换目录内容、WRITE_DAC 可自改 ACL 加回写 ACE、
+        // TakeOwnership 可夺 owner——都属「可写」语义，命中必须判可写拒注册。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(userSid, rights, AccessControlType.Allow));
+
+        Assert.True(UserWritableAcl.IsUserWritable(acl, userSid));
+    }
+
+    [Fact]
+    public void IsUserWritable_TokenGroupInteractiveWriteAce_ReturnsTrue()
+    {
+        // t13 评审修-2：ACE 授 INTERACTIVE（同用户令牌组）时 Medium IL 同用户可写，
+        // 白名单必须含全量令牌组（User+Groups），只比对 User 与三个 well-known SID 是 fail-open。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(interactive, FileSystemRights.Write, AccessControlType.Allow));
+
+        Assert.True(UserWritableAcl.IsUserWritable(acl, userSid, new[] { interactive }));
+    }
+
+    [Fact]
+    public void IsUserWritable_OwnerInTokenGroups_ReturnsTrue()
+    {
+        // t13 评审修-3：owner 隐含 READ_CONTROL|WRITE_DAC，可自改 ACL 加回写 ACE——
+        // 用户/令牌组属主+DACL 收紧场景必须判可写拒注册。
+        var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        var acl = new FileSecurity();
+        acl.SetOwner(interactive);
+
+        Assert.True(UserWritableAcl.IsUserWritable(acl, null, new[] { interactive }));
+    }
+
+    [Fact]
+    public void IsUserWritable_UnrelatedOwnerAndReadOnlyAce_ReturnsFalse()
+    {
+        // 回归锁：owner/ACE 均不命中白名单（含令牌组）时不得误判可写。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var unrelated = new SecurityIdentifier("S-1-5-21-111111111-222222222-333333333-1001");
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(userSid, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+
+        Assert.False(UserWritableAcl.IsUserWritable(acl, userSid, new[] { unrelated }));
     }
 }

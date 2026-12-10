@@ -287,11 +287,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
         var restoredLevel = FanLevel.EcAuto;
         try
         {
-            if (_shutdown.TryRunHardwareWrite(() => _controller.SetLevel(FanLevel.DytcPerformance)))
+            if (!_shutdown.TryRunHardwareWrite(() => _controller.SetLevel(FanLevel.DytcPerformance)))
             {
-                hardwareRestored = true;
-                restoredLevel = FanLevel.DytcPerformance;
+                // t13 评审修-4：TryRunHardwareWrite 返 false 仅是收尾闸门跳过写入（IsStopping），
+                // 跳过≠写失败，不得弹「自动回落失败（设备写入异常）」误报；沿用 TrySetMode 的
+                // 静默处理，收尾路径自会做 NORMAL 兜底。
+                return;
             }
+
+            hardwareRestored = true;
+            restoredLevel = FanLevel.DytcPerformance;
         }
         catch
         {
