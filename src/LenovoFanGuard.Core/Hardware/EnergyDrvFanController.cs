@@ -125,10 +125,25 @@ public sealed class EnergyDrvFanController : IFanController
         {
             if (now >= _maxCoolingDeadline)
             {
-                // 到期兜底不得抛（设备拔出时传输会抛）：调不抛的 RestoreDefault()；
-                // 安全超时标志置位必须在其后——RestoreDefault 内部会清该标志。
+                // 到期兜底不得抛：生产传输失败返回 false（EnergyDrvTransport 全 catch 返 bool，
+                // 设备拔出正是 false-return 路径），也可能抛（自定义传输）；统一调不抛的
+                // RestoreDefault()。安全超时标志置位必须在其后——RestoreDefault 内部会清该标志。
                 RestoreDefault();
                 MaxCoolingTimedOut = true;
+                if (CurrentLevel == FanLevel.MaxCooling)
+                {
+                    // 回落未落到 EcAuto（设备拔出写失败）：推进 deadline 退避，
+                    // 恢复一次性兜底语义——不得每拍重跑 RestoreDefaultCore 无界重试写设备。
+                    _maxCoolingDeadline = now + MaxCoolingRefreshInterval;
+                }
+
+                return;
+            }
+
+            if (MaxCoolingTimedOut)
+            {
+                // 已到安全时限且回落未成功：退避窗口内整拍零写，
+                // 绝不走续保分支重新置 FAST（24×7 红线）。
                 return;
             }
 

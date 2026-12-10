@@ -310,6 +310,97 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
+    public void Tick_AfterSafetyTimeout_WhenNormalWriteFails_SecondTickWithinBackoff_WritesNothing()
+    {
+        // 生产传输失败返回 false（EnergyDrvTransport 全 catch 返 bool，设备拔出正是此路径）：
+        // 回落未落到 EcAuto 时不得每拍（App 500ms）重跑 RestoreDefaultCore 无界重试写设备，
+        // 对照成功路径「第二次 Tick 零写」的一次性兜底语义。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick();
+        var callsAfterTimeoutTick = transport.Calls.Count;
+
+        time.Now += TimeSpan.FromMilliseconds(500);
+        controller.Tick();
+
+        Assert.Equal(callsAfterTimeoutTick, transport.Calls.Count);
+    }
+
+    [Fact]
+    public void Tick_AfterSafetyTimeout_WhenNormalWriteFails_NoFastWriteInBackoffWindow()
+    {
+        // 退避窗口内整拍零写：尤其不得走续保分支重新置 FAST（24×7 红线）。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick(); // 回落重试 #1（失败）
+
+        time.Now += TimeSpan.FromSeconds(9); // 超过退避间隔：重试 #2（失败）
+        controller.Tick();
+        var callsAfterRetry = transport.Calls.Count;
+
+        time.Now += TimeSpan.FromMilliseconds(500); // 退避窗口内
+        controller.Tick();
+
+        Assert.Equal(callsAfterRetry, transport.Calls.Count);
+        Assert.DoesNotContain("fast", transport.Calls.Skip(callsAfterRetry));
+    }
+
+    [Fact]
+    public void Tick_AfterSafetyTimeout_WhenNormalWriteFails_RetriesOnceAfterBackoffInterval()
+    {
+        // 退避到期后恰重试一次回落（best-effort 自愈，设备重插后可落 EcAuto），非每拍重试。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick();
+        var callsAfterTimeoutTick = transport.Calls.Count;
+
+        time.Now += TimeSpan.FromSeconds(9);
+        controller.Tick();
+
+        Assert.Equal(callsAfterTimeoutTick + 2, transport.Calls.Count);
+        Assert.Equal(new[] { "normal", "restore:0xBEEF" }, transport.Calls.Skip(callsAfterTimeoutTick));
+    }
+
+    [Fact]
+    public void Tick_AfterSafetyTimeout_WhenTransportThrows_AdvancesDeadlineForBackoff()
+    {
+        // 抛异常形态（自定义传输）与 false-return 形态同语义：回落失败也必须退避推进
+        // deadline（否则 RemainingMaxCoolingTime 恒 Zero、每拍重进）。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport
+        {
+            GetSucceeds = true,
+            InitialMode = 0x0000BEEF,
+            ThrowOnWriteNormal = true,
+        };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick();
+
+        Assert.True(controller.MaxCoolingTimedOut);
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+        Assert.NotNull(controller.RemainingMaxCoolingTime);
+        Assert.True(controller.RemainingMaxCoolingTime > TimeSpan.Zero);
+    }
+
+    [Fact]
     public void SetLevel_InvalidEnum_Throws()
     {
         var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), new FakeTimeProvider());
