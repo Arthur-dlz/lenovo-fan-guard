@@ -32,6 +32,12 @@ public sealed class EnergyDrvFanControllerTests
 
         public bool RestoreDytcSucceeds { get; set; } = true;
 
+        /// <summary>写 NORMAL（WriteMaxCooling(false)）时抛异常（模拟设备拔出）。</summary>
+        public bool ThrowOnWriteNormal { get; set; }
+
+        /// <summary>RestoreDytcPerformance 时抛异常（模拟设备拔出）。</summary>
+        public bool ThrowOnRestoreDytc { get; set; }
+
         public uint ReadMaxCoolingState()
         {
             Calls.Add("read");
@@ -40,6 +46,11 @@ public sealed class EnergyDrvFanControllerTests
 
         public bool WriteMaxCooling(bool enabled)
         {
+            if (ThrowOnWriteNormal && !enabled)
+            {
+                throw new InvalidOperationException("simulated device removal on normal write");
+            }
+
             Calls.Add(enabled ? "fast" : "normal");
             return WriteMaxCoolingSucceeds;
         }
@@ -65,6 +76,11 @@ public sealed class EnergyDrvFanControllerTests
 
         public bool RestoreDytcPerformance(uint? initialMode)
         {
+            if (ThrowOnRestoreDytc)
+            {
+                throw new InvalidOperationException("simulated device removal on dytc restore");
+            }
+
             if (initialMode is { } mode)
             {
                 Calls.Add($"restore:0x{mode:X}");
@@ -271,6 +287,29 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
+    public void Tick_AfterSafetyTimeout_WhenTransportThrows_DoesNotPropagateAndFlagsTimeout()
+    {
+        // 设备拔出（传输抛异常）时安全超时仍必须触发：不传播、MaxCoolingTimedOut=true，
+        // 否则 App 永远看不到超时、ForceMax 异常重试卡死。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport
+        {
+            GetSucceeds = true,
+            InitialMode = 0x0000BEEF,
+            ThrowOnWriteNormal = true,
+        };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        time.Now += TimeSpan.FromHours(3);
+
+        var exception = Record.Exception(controller.Tick);
+
+        Assert.Null(exception);
+        Assert.True(controller.MaxCoolingTimedOut);
+    }
+
+    [Fact]
     public void SetLevel_InvalidEnum_Throws()
     {
         var controller = new EnergyDrvFanController(new FakeEnergyDrvTransport(), new FakeTimeProvider());
@@ -400,6 +439,24 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
+    public void RestoreDefault_WhenNormalWriteFails_KeepsPreviousLevelAndRecordsFailure()
+    {
+        // 部分失败与『以最近一次成功写入为准』一致：NORMAL 写失败时不得虚报 EcAuto，
+        // CurrentLevel 保持先前档（此处为 MaxCooling）。
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        var exception = Record.Exception(controller.RestoreDefault);
+
+        Assert.Null(exception);
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+        Assert.NotNull(controller.LastWriteFailure);
+        Assert.Contains("NORMAL", controller.LastWriteFailure);
+    }
+
+    [Fact]
     public void RestoreDefault_WhenNormalWriteFails_RecordsLastWriteFailureWithoutThrowing()
     {
         var transport = new FakeEnergyDrvTransport { GetSucceeds = false, WriteMaxCoolingSucceeds = false };
@@ -430,6 +487,63 @@ public sealed class EnergyDrvFanControllerTests
         Assert.NotNull(controller.LastWriteFailure);
         Assert.Contains("DYTC", controller.LastWriteFailure);
         Assert.Equal(new[] { "get", "normal", "restore:0xBEEF" }, transport.Calls);
+    }
+
+    [Fact]
+    public void RestoreDefault_WhenNormalWriteThrows_DoesNotPropagate_KeepsPreviousLevel()
+    {
+        // 兜底契约锁死：传输抛异常也不得向调用方传播（设备拔出场景），
+        // 失败记入 LastWriteFailure，档位保持先前档，安全超时标志被清。
+        var transport = new FakeEnergyDrvTransport
+        {
+            GetSucceeds = true,
+            InitialMode = 0x0000BEEF,
+            ThrowOnWriteNormal = true,
+        };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        var exception = Record.Exception(controller.RestoreDefault);
+
+        Assert.Null(exception);
+        Assert.NotNull(controller.LastWriteFailure);
+        Assert.False(controller.MaxCoolingTimedOut);
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+    }
+
+    [Fact]
+    public void RestoreDefault_WhenDytcRestoreThrows_NormalSucceeded_LevelIsEcAuto()
+    {
+        // NORMAL 成功后 DYTC 写回抛：不传播，且档位按最近一次成功写入置 EcAuto。
+        var transport = new FakeEnergyDrvTransport
+        {
+            GetSucceeds = true,
+            InitialMode = 0x0000BEEF,
+            ThrowOnRestoreDytc = true,
+        };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        var exception = Record.Exception(controller.RestoreDefault);
+
+        Assert.Null(exception);
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.NotNull(controller.LastWriteFailure);
+    }
+
+    [Fact]
+    public void RestoreDefault_CalledTwice_IsIdempotentAndNeverThrows()
+    {
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, new FakeTimeProvider());
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        Assert.Null(Record.Exception(controller.RestoreDefault));
+        var levelAfterFirst = controller.CurrentLevel;
+
+        Assert.Null(Record.Exception(controller.RestoreDefault));
+        Assert.Equal(levelAfterFirst, controller.CurrentLevel);
+        Assert.False(controller.MaxCoolingTimedOut);
     }
 
     [Fact]

@@ -49,7 +49,14 @@ public sealed class SleepGuardTests
         Assert.Throws<InvalidOperationException>(() => guard.Enable());
 
         Assert.False(guard.IsActive);
-        Assert.Empty(api.Calls);
+
+        // 失败后未卡死：故障恢复后必须能正常启用。（原 Assert.Empty(api.Calls) 是同义反复——
+        // fake 在 Calls.Add 前抛，Calls 恒空，锁不住任何行为。）
+        api.ThrowOnEnable = false;
+        guard.Enable();
+
+        Assert.True(guard.IsActive);
+        Assert.Equal(new[] { KeepAwake }, api.Calls);
     }
 
     [Fact]

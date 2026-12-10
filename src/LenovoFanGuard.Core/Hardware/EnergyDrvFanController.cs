@@ -125,7 +125,9 @@ public sealed class EnergyDrvFanController : IFanController
         {
             if (now >= _maxCoolingDeadline)
             {
-                RestoreDefaultCore();
+                // 到期兜底不得抛（设备拔出时传输会抛）：调不抛的 RestoreDefault()；
+                // 安全超时标志置位必须在其后——RestoreDefault 内部会清该标志。
+                RestoreDefault();
                 MaxCoolingTimedOut = true;
                 return;
             }
@@ -188,14 +190,17 @@ public sealed class EnergyDrvFanController : IFanController
         {
             RecordWriteFailure("退出兜底写强冷 NORMAL");
         }
+        else
+        {
+            // 以最近一次成功写入为准：NORMAL 写成功才置 EcAuto，失败时保持先前档不虚报。
+            CurrentLevel = FanLevel.EcAuto;
+        }
 
         // 初始档由 uint? 表达：null 时 RestoreDytcPerformance 不写任何 DYTC 值（只停续保）。
         if (!_transport.RestoreDytcPerformance(_initialDytcMode))
         {
             RecordWriteFailure("退出兜底写回 DYTC 初始档");
         }
-
-        CurrentLevel = FanLevel.EcAuto;
     }
 
     private void EnsureWrite(bool succeeded, string operation)
