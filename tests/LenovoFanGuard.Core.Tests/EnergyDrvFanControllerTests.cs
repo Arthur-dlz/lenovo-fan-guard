@@ -882,4 +882,37 @@ public sealed class EnergyDrvFanControllerTests
 
         Assert.Equal(Timeout.InfiniteTimeSpan, time.Timer!.Due);
     }
+
+    [Fact]
+    public void Dispose_StopsSafetyWatchdog_NoWritesAfterwards()
+    {
+        // 集成评审修-1：改安全超时走「重建控制器」时旧实例必须收掉挂钟（换实例前 Dispose），
+        // 否则旧看门狗到点仍经共享传输写 NORMAL 与新控制器 8.95s 续保对打。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+        controller.Dispose();
+        transport.Calls.Clear();
+
+        time.Now += TimeSpan.FromHours(3);
+        time.Timer!.Fire();
+
+        Assert.Empty(transport.Calls);
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+    }
+
+    [Fact]
+    public void Dispose_Twice_IsIdempotentAndNeverThrows()
+    {
+        var controller = new EnergyDrvFanController(
+            new FakeEnergyDrvTransport { GetSucceeds = true },
+            new FakeTimeProvider());
+
+        Assert.Null(Record.Exception(() =>
+        {
+            controller.Dispose();
+            controller.Dispose();
+        }));
+    }
 }

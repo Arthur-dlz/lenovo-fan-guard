@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using LenovoFanGuard.Core.Control;
 
 namespace LenovoFanGuard.Core.Hardware;
 
@@ -14,9 +15,6 @@ public sealed class EnergyDrvFanController : IFanController
 {
     private static readonly TimeSpan MaxCoolingRefreshInterval = TimeSpan.FromSeconds(8.95);
     private static readonly TimeSpan DytcRefreshInterval = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan MinimumSafetyTimeout = TimeSpan.FromHours(2);
-    private static readonly TimeSpan MaximumSafetyTimeout = TimeSpan.FromHours(4);
-    private static readonly TimeSpan DefaultSafetyTimeout = TimeSpan.FromHours(3);
 
     /// <summary>状态机串行化闸门：CurrentLevel/refresh/deadline/闩锁全部在锁内读写。</summary>
     private readonly object _sync = new();
@@ -34,6 +32,9 @@ public sealed class EnergyDrvFanController : IFanController
     /// 只做到期/退避回落，不做 8.95s/30s 续保（续保语义仍归 Tick）。
     /// </summary>
     private readonly ITimer? _safetyWatchdog;
+
+    /// <summary>已 Dispose：看门狗回调自查退出，防止释放后残留触发写设备（集成评审修-1）。</summary>
+    private bool _disposed;
 
     /// <summary>
     /// 强冷续保闩锁：回落未成功（安全时限到期或外部 RestoreDefault 写失败）时置位，
@@ -62,8 +63,10 @@ public sealed class EnergyDrvFanController : IFanController
         ArgumentNullException.ThrowIfNull(transport);
         _transport = transport;
         _time = timeProvider ?? TimeProvider.System;
-        MaxCoolingSafetyTimeout = maxCoolingSafetyTimeout ?? DefaultSafetyTimeout;
-        if (MaxCoolingSafetyTimeout < MinimumSafetyTimeout || MaxCoolingSafetyTimeout > MaximumSafetyTimeout)
+        // 2h/3h/4h 边界与默认值以 ThermalPolicyConfigSanitizer 公开常量为唯一来源（集成评审修-3）。
+        MaxCoolingSafetyTimeout = maxCoolingSafetyTimeout ?? ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout;
+        if (MaxCoolingSafetyTimeout < ThermalPolicyConfigSanitizer.MinForceMaxTimeout
+            || MaxCoolingSafetyTimeout > ThermalPolicyConfigSanitizer.MaxForceMaxTimeout)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(maxCoolingSafetyTimeout), MaxCoolingSafetyTimeout, "强冷安全超时必须落在 2–4 小时。");
@@ -349,6 +352,25 @@ public sealed class EnergyDrvFanController : IFanController
         => _safetyWatchdog?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
     /// <summary>
+    /// 释放安全看门狗（集成评审修-1）：换超时重建控制器时旧实例必须收掉挂钟，
+    /// 否则旧看门狗到点仍会经共享传输写 NORMAL/DYTC 与新控制器续保对打。
+    /// 幂等；释放后残留触发的回调经 <see cref="_disposed"/> 自查直接退出。
+    /// </summary>
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _safetyWatchdog?.Dispose();
+        }
+    }
+
+    /// <summary>
     /// 看门狗到点（独立于调用方 Tick，集成扫描 #66）：只做到期/退避回落与超时置位，
     /// 与 TickCore 的强冷到期分支同构，绝不重拉 FAST（24×7 红线）；续保仍归 Tick。
     /// </summary>
@@ -356,6 +378,11 @@ public sealed class EnergyDrvFanController : IFanController
     {
         lock (_sync)
         {
+            if (_disposed)
+            {
+                return;
+            }
+
             if (_currentLevel != FanLevel.MaxCooling)
             {
                 DisarmSafetyWatchdog();

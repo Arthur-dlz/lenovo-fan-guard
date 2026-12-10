@@ -172,9 +172,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             (_, _) => _ = ToggleStartupTaskAsync());
 
         _timeoutMenu = new ToolStripMenuItem("强冷安全超时");
-        _timeout2hItem = CreateTimeoutItem("2 小时", TimeSpan.FromHours(2));
-        _timeout3hItem = CreateTimeoutItem("3 小时（默认）", TimeSpan.FromHours(3));
-        _timeout4hItem = CreateTimeoutItem("4 小时", TimeSpan.FromHours(4));
+        // 超时值以 ThermalPolicyConfigSanitizer 公开常量为唯一来源（集成评审修-3）。
+        _timeout2hItem = CreateTimeoutItem("2 小时", ThermalPolicyConfigSanitizer.MinForceMaxTimeout);
+        _timeout3hItem = CreateTimeoutItem("3 小时（默认）", ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout);
+        _timeout4hItem = CreateTimeoutItem("4 小时", ThermalPolicyConfigSanitizer.MaxForceMaxTimeout);
         _timeoutMenu.DropDownItems.AddRange(new ToolStripItem[]
         {
             _timeout2hItem, _timeout3hItem, _timeout4hItem,
@@ -581,7 +582,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
                     _controllerTransport,
                     maxCoolingSafetyTimeout: timeout);
                 ApplyModeLevel(newController, _config.Mode);
+                // 集成评审修-1：换实例收旧——旧控制器的安全看门狗必须 Dispose，
+                // 否则到点仍经共享传输写 NORMAL 与新控制器 8.95s 续保对打。
+                var oldController = _controller;
                 _controller = newController;
+                oldController.Dispose();
                 _config.ForceMaxTimeout = timeout;
                 _timeoutNotified = false;
                 _policy.Reset();
@@ -901,9 +906,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _sleepGuardItem.Checked = _sleepGuard.IsActive;
         // 护屏期间禁用护航开关，避免用户中途把 ES_DISPLAY_REQUIRED 关掉。
         _sleepGuardItem.Enabled = _blackout is not { IsDisposed: false };
-        _timeout2hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(2);
-        _timeout3hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(3);
-        _timeout4hItem.Checked = _config.ForceMaxTimeout == TimeSpan.FromHours(4);
+        _timeout2hItem.Checked = _config.ForceMaxTimeout == ThermalPolicyConfigSanitizer.MinForceMaxTimeout;
+        _timeout3hItem.Checked = _config.ForceMaxTimeout == ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout;
+        _timeout4hItem.Checked = _config.ForceMaxTimeout == ThermalPolicyConfigSanitizer.MaxForceMaxTimeout;
     }
 
     /// <summary>保存配置；成功返回 true，失败弹托盘提示并返回 false（供仪表盘显示保存状态）。</summary>

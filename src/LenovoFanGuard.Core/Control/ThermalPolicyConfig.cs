@@ -36,8 +36,9 @@ public sealed class ThermalPolicyConfig
     /// <summary>
     /// 手动强制强冷的安全超时，默认 3 小时（允许 2–4h；状态机在开窗时读取并校验，
     /// 越界抛 <see cref="ArgumentOutOfRangeException"/>）。
+    /// 默认值以 <see cref="ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout"/> 为唯一来源（集成评审修-3）。
     /// </summary>
-    public TimeSpan ForceMaxTimeout { get; set; } = TimeSpan.FromHours(3);
+    public TimeSpan ForceMaxTimeout { get; set; } = ThermalPolicyConfigSanitizer.DefaultForceMaxTimeout;
 
     /// <summary>无管理员降级触发：GetSystemTimes CPU 占用率阈值（%），默认 85，可配。</summary>
     public int CpuUsageThresholdPercent { get; set; } = 85;

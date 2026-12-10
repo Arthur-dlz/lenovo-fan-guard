@@ -94,7 +94,7 @@ dotnet run --project src/LenovoFanGuard.Cli -- levels
 dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
 ```
 
-- 退出码：`0` 成功 / `2` 用法错误 / `3` notCovered（设备缺失、无权限、Win32 失败）/ `1` 意外。
+- 退出码：`0` 成功 / `2` 用法错误 / `3` notCovered（设备缺失、无权限、Win32 失败，或急停中断）/ `1` 意外。
 - 所有写档命令带 try/finally 与 Ctrl+C/进程退出兜底回写；仍建议一次只跑一条，先看 `--help`。
 - 核查 S0 Event 506 的正确口径：`LogName="System"; ProviderName="Microsoft-Windows-Kernel-Power"; Id=506`。
   CLI `sleepguard` 内联提示已使用同一正确口径（历史上曾把 Provider 名填给 `LogName`，

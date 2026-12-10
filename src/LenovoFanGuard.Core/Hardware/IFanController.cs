@@ -18,8 +18,11 @@ public enum FanLevel
 /// 线程安全：实现必须允许 <see cref="SetLevel"/>/<see cref="Tick"/>/<see cref="RestoreDefault"/>
 /// 被多线程并发调用（CLI 急停钩子线程、主循环、App 四路 EmergencyRestore），
 /// 状态机（CurrentLevel/续保/deadline）不得因并发驱动而撕裂。
+/// 生命周期：实现持有独立安全看门狗等后台资源，换实例（如重设安全超时重建控制器）前
+/// 必须 <see cref="IDisposable.Dispose"/> 旧实例收掉挂钟，否则旧实例后台仍可能写设备
+/// 与新实例对打；Dispose 必须幂等（集成评审修-1）。
 /// </summary>
-public interface IFanController
+public interface IFanController : IDisposable
 {
     /// <summary>当前实际档位（以最近一次成功写入为准）。</summary>
     FanLevel CurrentLevel { get; }
