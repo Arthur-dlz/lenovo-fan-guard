@@ -52,8 +52,19 @@ public sealed class SecureStagingFileTests
             AssertHardened(fileInfo.GetAccessControl());
             AssertHardened(directoryInfo.GetAccessControl());
 
-            // 收紧后非允许主体（本测试进程）写入必须被拒——「仅 Administrators/SYSTEM 可改」语义。
-            Assert.ThrowsAny<Exception>(() => File.WriteAllText(path!, "tamper"));
+            // 写入行为依运行者令牌而定，双向锁「仅 SYSTEM/Administrators 可改」语义：
+            // 非提权（UAC 过滤令牌，Administrators 为 deny-only）→ 精确 UnauthorizedAccessException；
+            // 提权 admin（CI windows-latest runner 常态，令牌含 BuiltinAdministratorsSid，
+            // 恰在 DACL 允许列）→ 按 DACL 放行，写入成功才是预期。
+            if (new WindowsPrincipal(WindowsIdentity.GetCurrent())
+                    .IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                File.WriteAllText(path!, "allowed-for-administrators");
+            }
+            else
+            {
+                Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllText(path!, "tamper"));
+            }
         }
         finally
         {
