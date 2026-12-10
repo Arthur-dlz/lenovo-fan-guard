@@ -15,6 +15,9 @@ public enum FanLevel
 
 /// <summary>
 /// 风扇控制器契约。实现见蓝图 Phase 1 的 <c>EnergyDrvFanController</c>。
+/// 线程安全：实现必须允许 <see cref="SetLevel"/>/<see cref="Tick"/>/<see cref="RestoreDefault"/>
+/// 被多线程并发调用（CLI 急停钩子线程、主循环、App 四路 EmergencyRestore），
+/// 状态机（CurrentLevel/续保/deadline）不得因并发驱动而撕裂。
 /// </summary>
 public interface IFanController
 {
@@ -23,6 +26,9 @@ public interface IFanController
 
     /// <summary>强冷是否因安全超时被强制回落（最近一次 Tick/RestoreDefault 后有效）。</summary>
     bool MaxCoolingTimedOut { get; }
+
+    /// <summary>最近一次写设备失败的说明；null 表示无失败。RestoreDefault 失败通道也走本属性。</summary>
+    string? LastWriteFailure { get; }
 
     /// <summary>
     /// 强冷剩余安全时限：非 <see cref="FanLevel.MaxCooling"/> 返回 null，已到期返回
@@ -41,6 +47,9 @@ public interface IFanController
     /// 由调用方按固定间隔（CLI/托盘约 500ms–1s）驱动：强冷满 8.95s 续保一次、
     /// DYTC 满 30s 重发 SET、到达强冷安全时限强制回落。不调用本方法则
     /// <see cref="FanLevel.MaxCooling"/> 的限时不会生效。
+    /// 最大 tick 间隔不得超过安全超时（默认 3h）；实现续保走 EnsureWrite，
+    /// 写失败抛 <see cref="System.ComponentModel.Win32Exception"/>，
+    /// 调用方需按「写失败即档位未生效」处理。
     /// </summary>
     void Tick();
 
@@ -48,6 +57,8 @@ public interface IFanController
     /// 强制回落 EC 自主控制（NORMAL(0)），用于退出/异常安全兜底。
     /// 实现必须幂等且<b>不得抛异常</b>（设备缺失/拔出时尽力而为，调用方的直连
     /// NORMAL 写或进程退出兜底接管），避免在 finally/catch 中掩盖原始异常。
+    /// 失败时通过 <see cref="LastWriteFailure"/> 暴露（含 DYTC 初始档回写失败），
+    /// 调用方可据此决定是否提示/重试——契约级失败通道不再只依赖实现类私有属性。
     /// DYTC 初始档回写由 <see cref="IEnergyDrvTransport.RestoreDytcPerformance(uint?)"/> 负责：
     /// 初始档以 <c>uint?</c> 表达；启动时 GET 没读到则为 null，不写任何 DYTC 值（只停续保）。
     /// </summary>

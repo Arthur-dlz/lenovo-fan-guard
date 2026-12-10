@@ -226,17 +226,28 @@ public sealed class AutoThermalPolicyTests
     [Fact]
     public void Evaluate_CpuUsageExactlyAtThreshold_WithoutTemperature_TriggersMax()
     {
-        var policy = NewPolicy();
+        // 用非默认阈值锚定配置字段读取：默认 85% 时实现硬编码 85 也能全绿。
+        var policy = new AutoThermalPolicy(new ThermalPolicyConfig
+        {
+            HighThresholdCelsius = 78,
+            HighDwellSeconds = 1,
+            CpuUsageThresholdPercent = 70,
+        });
 
-        Assert.Equal(FanLevel.MaxCooling, policy.Evaluate(Snapshot(usage: 85.0), FanLevel.DytcPerformance, 3.0));
+        Assert.Equal(FanLevel.MaxCooling, policy.Evaluate(Snapshot(usage: 70.0), FanLevel.DytcPerformance, 3.0));
     }
 
     [Fact]
     public void Evaluate_CpuUsageJustBelowThreshold_WithoutTemperature_DoesNotTrigger()
     {
-        var policy = NewPolicy();
+        var policy = new AutoThermalPolicy(new ThermalPolicyConfig
+        {
+            HighThresholdCelsius = 78,
+            HighDwellSeconds = 1,
+            CpuUsageThresholdPercent = 70,
+        });
 
-        Assert.Null(policy.Evaluate(Snapshot(usage: 84.9), FanLevel.DytcPerformance, 10.0));
+        Assert.Null(policy.Evaluate(Snapshot(usage: 69.9), FanLevel.DytcPerformance, 10.0));
     }
 
     [Fact]

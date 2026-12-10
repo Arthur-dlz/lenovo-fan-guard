@@ -7,6 +7,8 @@ namespace LenovoFanGuard.Core.Hardware;
 /// 另带独立 3h（2–4h 可配）强冷安全超时，防止 24×7 死锁 100% 强冷
 /// （见 <c>docs/HARDWARE-PROTOCOL.md</c> 与 <c>docs/实机实测补充约束-2026-12-06.md</c>）。
 /// 本类不做温度迟滞决策（归 ThermalPolicyEngine）；EC 翻转 100–200ms 由 CLI 观测。
+/// 线程安全：全部公开成员由 <c>_sync</c> 串行化，允许 CLI 急停钩子线程、主循环 Tick/SetLevel
+/// 与 App 四路 EmergencyRestore 并发驱动（续保 NORMAL→FAST 双写不得被打断）。
 /// </summary>
 public sealed class EnergyDrvFanController : IFanController
 {
@@ -15,6 +17,9 @@ public sealed class EnergyDrvFanController : IFanController
     private static readonly TimeSpan MinimumSafetyTimeout = TimeSpan.FromHours(2);
     private static readonly TimeSpan MaximumSafetyTimeout = TimeSpan.FromHours(4);
     private static readonly TimeSpan DefaultSafetyTimeout = TimeSpan.FromHours(3);
+
+    /// <summary>状态机串行化闸门：CurrentLevel/refresh/deadline/闩锁全部在锁内读写。</summary>
+    private readonly object _sync = new();
 
     private readonly IEnergyDrvTransport _transport;
     private readonly TimeProvider _time;
@@ -61,17 +66,32 @@ public sealed class EnergyDrvFanController : IFanController
     }
 
     /// <inheritdoc />
-    public FanLevel CurrentLevel { get; private set; } = FanLevel.EcAuto;
+    public FanLevel CurrentLevel
+    {
+        get { lock (_sync) return _currentLevel; }
+    }
+
+    private FanLevel _currentLevel = FanLevel.EcAuto;
 
     /// <summary>
     /// 最近一次写设备失败的说明；成功后不清空（由 UI 按内容自行去重）。
     /// 命令路径仍抛 <see cref="System.ComponentModel.Win32Exception"/> 供调用方提示；
     /// 退出兜底路径不抛，靠本属性暴露，避免失败被静默吞掉。
     /// </summary>
-    public string? LastWriteFailure { get; private set; }
+    public string? LastWriteFailure
+    {
+        get { lock (_sync) return _lastWriteFailure; }
+    }
+
+    private string? _lastWriteFailure;
 
     /// <summary>强冷是否因安全超时被强制回落（最近一次 Tick/RestoreDefault 后有效）。</summary>
-    public bool MaxCoolingTimedOut { get; private set; }
+    public bool MaxCoolingTimedOut
+    {
+        get { lock (_sync) return _maxCoolingTimedOut; }
+    }
+
+    private bool _maxCoolingTimedOut;
 
     /// <summary>强冷安全超时（默认 3h，允许 2–4h）。</summary>
     public TimeSpan MaxCoolingSafetyTimeout { get; }
@@ -84,48 +104,54 @@ public sealed class EnergyDrvFanController : IFanController
     {
         get
         {
-            if (CurrentLevel != FanLevel.MaxCooling)
+            lock (_sync)
             {
-                return null;
-            }
+                if (_currentLevel != FanLevel.MaxCooling)
+                {
+                    return null;
+                }
 
-            var remaining = _maxCoolingDeadline - _time.GetUtcNow();
-            return remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining;
+                var remaining = _maxCoolingDeadline - _time.GetUtcNow();
+                return remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining;
+            }
         }
     }
 
     /// <inheritdoc />
     public void SetLevel(FanLevel level)
     {
-        switch (level)
+        lock (_sync)
         {
-            case FanLevel.MaxCooling:
-                EnsureWrite(_transport.WriteMaxCooling(true), "写强冷 FAST");
-                CurrentLevel = FanLevel.MaxCooling;
-                _lastMaxRefresh = _time.GetUtcNow();
-                _maxCoolingDeadline = _lastMaxRefresh + MaxCoolingSafetyTimeout;
-                MaxCoolingTimedOut = false;
-                _maxCoolingRefreshLock = false;
-                break;
+            switch (level)
+            {
+                case FanLevel.MaxCooling:
+                    EnsureWrite(_transport.WriteMaxCooling(true), "写强冷 FAST");
+                    _currentLevel = FanLevel.MaxCooling;
+                    _lastMaxRefresh = _time.GetUtcNow();
+                    _maxCoolingDeadline = _lastMaxRefresh + MaxCoolingSafetyTimeout;
+                    _maxCoolingTimedOut = false;
+                    _maxCoolingRefreshLock = false;
+                    break;
 
-            case FanLevel.DytcPerformance:
-                EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
-                EnsureWrite(
-                    _transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest),
-                    "写 DYTC 性能档");
-                CurrentLevel = FanLevel.DytcPerformance;
-                _lastDytcRefresh = _time.GetUtcNow();
-                MaxCoolingTimedOut = false;
-                break;
+                case FanLevel.DytcPerformance:
+                    EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
+                    EnsureWrite(
+                        _transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest),
+                        "写 DYTC 性能档");
+                    _currentLevel = FanLevel.DytcPerformance;
+                    _lastDytcRefresh = _time.GetUtcNow();
+                    _maxCoolingTimedOut = false;
+                    break;
 
-            case FanLevel.EcAuto:
-                EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
-                CurrentLevel = FanLevel.EcAuto;
-                MaxCoolingTimedOut = false;
-                break;
+                case FanLevel.EcAuto:
+                    EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
+                    _currentLevel = FanLevel.EcAuto;
+                    _maxCoolingTimedOut = false;
+                    break;
 
-            default:
-                throw new ArgumentOutOfRangeException(nameof(level), level, "未知风扇档位。");
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(level), level, "未知风扇档位。");
+            }
         }
     }
 
@@ -135,9 +161,17 @@ public sealed class EnergyDrvFanController : IFanController
     /// </summary>
     public void Tick()
     {
+        lock (_sync)
+        {
+            TickCore();
+        }
+    }
+
+    private void TickCore()
+    {
         var now = _time.GetUtcNow();
 
-        if (CurrentLevel == FanLevel.MaxCooling)
+        if (_currentLevel == FanLevel.MaxCooling)
         {
             if (_maxCoolingRefreshLock)
             {
@@ -147,14 +181,14 @@ public sealed class EnergyDrvFanController : IFanController
                 // 闩锁仅 SetLevel 清除——外部调 RestoreDefault 不得解锁续保。
                 if (now >= _maxCoolingRetryAfter)
                 {
-                    RestoreDefault();
+                    RestoreDefaultCore();
                 }
 
                 // 超时状态如实暴露（锁不吞超时语义）：RestoreDefault 会清标志，
                 // 到期仍在强冷时重新置位。
-                if (CurrentLevel == FanLevel.MaxCooling && now >= _maxCoolingDeadline)
+                if (_currentLevel == FanLevel.MaxCooling && now >= _maxCoolingDeadline)
                 {
-                    MaxCoolingTimedOut = true;
+                    _maxCoolingTimedOut = true;
                 }
 
                 return;
@@ -164,10 +198,10 @@ public sealed class EnergyDrvFanController : IFanController
             {
                 // 到期兜底不得抛：生产传输失败返回 false（EnergyDrvTransport 全 catch 返 bool，
                 // 设备拔出正是 false-return 路径），也可能抛（自定义传输）；统一调不抛的
-                // RestoreDefault()。安全超时标志置位必须在其后——RestoreDefault 内部会清该标志。
-                // 回落失败时由 RestoreDefault 置续保闩锁并退避重试（见其尾部）。
-                RestoreDefault();
-                MaxCoolingTimedOut = true;
+                // RestoreDefaultCore()。安全超时标志置位必须在其后——RestoreDefaultCore 内部会清该标志。
+                // 回落失败时由 RestoreDefaultCore 置续保闩锁并退避重试（见其尾部）。
+                RestoreDefaultCore();
+                _maxCoolingTimedOut = true;
                 return;
             }
 
@@ -188,7 +222,7 @@ public sealed class EnergyDrvFanController : IFanController
             return;
         }
 
-        if (CurrentLevel == FanLevel.DytcPerformance)
+        if (_currentLevel == FanLevel.DytcPerformance)
         {
             if (now < _lastDytcRefresh)
             {
@@ -209,30 +243,54 @@ public sealed class EnergyDrvFanController : IFanController
     /// <inheritdoc />
     public void RestoreDefault()
     {
+        lock (_sync)
+        {
+            try
+            {
+                RestoreDefaultCore();
+            }
+            catch (Exception ex)
+            {
+                // 兜底路径不得抛：设备缺失/拔出时会失败，由调用方的直连 NORMAL 写或进程退出兜底。
+                // 失败原因写入 LastWriteFailure，不再静默吞掉。
+                _lastWriteFailure = $"退出兜底写设备异常：{ex.Message}";
+            }
+
+            _maxCoolingTimedOut = false;
+
+            if (_currentLevel == FanLevel.MaxCooling)
+            {
+                // 回落未落到 EcAuto（写失败/设备拔出）：锁住续保并退避重试回落。
+                // 覆盖安全超时路径与外部调用（遥测失效兜底）——写失败期不得每拍 EnsureWrite
+                // 抛异常刷气球，设备恢复后也不得重拉 FAST 违背「离开强冷」意图。
+                _maxCoolingRefreshLock = true;
+                _maxCoolingRetryAfter = _time.GetUtcNow() + MaxCoolingRefreshInterval;
+            }
+        }
+    }
+
+    /// <summary>RestoreDefault 的锁内核心（Tick 退避重试也走这里，不再重复加锁）。</summary>
+    private void RestoreDefaultCore()
+    {
         try
         {
-            RestoreDefaultCore();
+            RestoreDefaultWrite();
         }
         catch (Exception ex)
         {
-            // 兜底路径不得抛：设备缺失/拔出时会失败，由调用方的直连 NORMAL 写或进程退出兜底。
-            // 失败原因写入 LastWriteFailure，不再静默吞掉。
-            LastWriteFailure = $"退出兜底写设备异常：{ex.Message}";
+            _lastWriteFailure = $"退出兜底写设备异常：{ex.Message}";
         }
 
-        MaxCoolingTimedOut = false;
+        _maxCoolingTimedOut = false;
 
-        if (CurrentLevel == FanLevel.MaxCooling)
+        if (_currentLevel == FanLevel.MaxCooling)
         {
-            // 回落未落到 EcAuto（写失败/设备拔出）：锁住续保并退避重试回落。
-            // 覆盖安全超时路径与外部调用（遥测失效兜底）——写失败期不得每拍 EnsureWrite
-            // 抛异常刷气球，设备恢复后也不得重拉 FAST 违背「离开强冷」意图。
             _maxCoolingRefreshLock = true;
             _maxCoolingRetryAfter = _time.GetUtcNow() + MaxCoolingRefreshInterval;
         }
     }
 
-    private void RestoreDefaultCore()
+    private void RestoreDefaultWrite()
     {
         if (!_transport.WriteMaxCooling(false))
         {
@@ -241,7 +299,7 @@ public sealed class EnergyDrvFanController : IFanController
         else
         {
             // 以最近一次成功写入为准：NORMAL 写成功才置 EcAuto，失败时保持先前档不虚报。
-            CurrentLevel = FanLevel.EcAuto;
+            _currentLevel = FanLevel.EcAuto;
         }
 
         // 初始档由 uint? 表达：null 时 RestoreDytcPerformance 不写任何 DYTC 值（只停续保）。
@@ -262,5 +320,5 @@ public sealed class EnergyDrvFanController : IFanController
         throw new Win32Exception($"{operation}失败（设备写入返回失败）");
     }
 
-    private void RecordWriteFailure(string operation) => LastWriteFailure = $"{operation}失败（设备写入返回失败）";
+    private void RecordWriteFailure(string operation) => _lastWriteFailure = $"{operation}失败（设备写入返回失败）";
 }

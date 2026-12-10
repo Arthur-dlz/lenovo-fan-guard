@@ -7,14 +7,23 @@ public sealed class Win32SystemTimesSource : ISystemTimesSource
 {
     public bool TryRead(out SystemTimesSample sample)
     {
-        if (!GetSystemTimes(out var idle, out var kernel, out var user))
+        try
         {
+            if (!GetSystemTimes(out var idle, out var kernel, out var user))
+            {
+                sample = default;
+                return false;
+            }
+
+            sample = new SystemTimesSample(idle.ToTicks(), kernel.ToTicks(), user.ToTicks());
+            return true;
+        }
+        catch (Exception)
+        {
+            // 契约：失败返回 false（含 DllNotFound/EntryPointNotFound 等绑定异常），不得抛。
             sample = default;
             return false;
         }
-
-        sample = new SystemTimesSample(idle.ToTicks(), kernel.ToTicks(), user.ToTicks());
-        return true;
     }
 
     [StructLayout(LayoutKind.Sequential)]

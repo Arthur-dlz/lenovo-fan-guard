@@ -87,12 +87,19 @@ public sealed class CliCommandsTests
         CliCommands.ClearEmergencyRestore();
         try
         {
-            CliCommands.SetEmergencyRestore(
-                () => throw new InvalidOperationException("simulated emergency failure"));
+            var callCount = 0;
+            CliCommands.SetEmergencyRestore(() =>
+            {
+                Interlocked.Increment(ref callCount);
+                throw new InvalidOperationException("simulated emergency failure");
+            });
 
             // 先取走再执行：异常被吞掉（现场中断不追加异常），钩子已清空，再次调用同样安全。
             Assert.Null(Record.Exception(CliCommands.RunEmergencyRestore));
             Assert.Null(Record.Exception(CliCommands.RunEmergencyRestore));
+
+            // 一次性急停钩子契约：只跑一次，第二次不得重入（永不重置也能过）。
+            Assert.Equal(1, callCount);
         }
         finally
         {

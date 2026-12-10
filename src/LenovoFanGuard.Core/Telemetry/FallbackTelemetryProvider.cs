@@ -22,8 +22,8 @@ public sealed class FallbackTelemetryProvider : ITelemetryProvider
     public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
     {
         if (_primary.TryRead(out var primarySnapshot) &&
-            (primarySnapshot.CpuPackageTemperatureCelsius is not null ||
-             primarySnapshot.MaxCoreTemperatureCelsius is not null))
+            (IsFinite(primarySnapshot.CpuPackageTemperatureCelsius) ||
+             IsFinite(primarySnapshot.MaxCoreTemperatureCelsius)))
         {
             snapshot = primarySnapshot;
             return true;
@@ -38,4 +38,6 @@ public sealed class FallbackTelemetryProvider : ITelemetryProvider
         snapshot = null;
         return false;
     }
+
+    private static bool IsFinite(double? value) => value is { } v && double.IsFinite(v);
 }

@@ -46,6 +46,13 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
 
             foreach (var reading in readings)
             {
+                // 传感器值无有限性检查：NaN/∞ 首读数既入库又挡掉后续有效读数（??= 首值即锁）。
+                // 与 TelemetrySnapshot.EffectiveTemperatureCelsius 滤 NaN/±∞ 语义对齐。
+                if (reading.Value is { } rawValue && !double.IsFinite(rawValue))
+                {
+                    continue;
+                }
+
                 switch (reading.Kind)
                 {
                     case LibreHardwareSensorKind.Temperature:

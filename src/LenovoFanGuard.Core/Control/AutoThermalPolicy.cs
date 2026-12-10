@@ -88,7 +88,9 @@ public sealed class AutoThermalPolicy
         }
 
         // 无温度（LHM 不可用）：用 GetSystemTimes 占用率兜底，占用低视同低温。
-        if (snapshot.CpuUsagePercent is not { } usage)
+        // 占用率同温度一样滤 NaN/±∞：NaN >= 阈值恒 false 被判 Low，可在真实强冷中把
+        // MaxCooling 降回 DYTC 档——滤后无信号走 Neutral（与温度通道语义一致）。
+        if (snapshot.CpuUsagePercent is not { } usage || !double.IsFinite(usage))
         {
             return ThermalSignal.Neutral;
         }

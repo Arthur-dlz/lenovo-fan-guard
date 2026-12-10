@@ -29,13 +29,20 @@ public sealed class Win32EnergyDrvIo : IEnergyDrvIo
 
         var succeeded = DeviceIoControl(
             handle, ioctl, inBuffer, (uint)inputBytes.Length,
-            outBuffer, (uint)outputBytes.Length, out _, IntPtr.Zero);
+            outBuffer, (uint)outputBytes.Length, out var bytesReturned, IntPtr.Zero);
         if (!succeeded)
         {
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
 
-        return outputBytes.Length < sizeof(uint) ? 0 : BitConverter.ToUInt32(outputBytes, 0);
+        // 驱动截断写不足 4 字节时不能静默按 0 返回（与真 NORMAL(133)/状态 0 不可分），
+        // 消费方会按虚构硬件状态决策——必须校验实际返回字节数。
+        if (bytesReturned < sizeof(uint))
+        {
+            throw new Win32Exception($"驱动返回字节数不足：{bytesReturned} < {sizeof(uint)}");
+        }
+
+        return BitConverter.ToUInt32(outputBytes, 0);
     }
 
     public bool TryInvoke(uint ioctl, uint[] input, out uint output)

@@ -279,11 +279,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _policy.Reset();
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
 
+        // 配置持久化与硬件档位不得分叉、虚报成功：硬件回落失败时不 TrySave、不弹「已回落」。
+        var hardwareRestored = false;
         try
         {
-            if (!_shutdown.TryRunHardwareWrite(() => _controller.SetLevel(FanLevel.DytcPerformance)))
+            if (_shutdown.TryRunHardwareWrite(() => _controller.SetLevel(FanLevel.DytcPerformance)))
             {
-                return;
+                hardwareRestored = true;
             }
         }
         catch
@@ -291,11 +293,23 @@ internal sealed class TrayApplicationContext : ApplicationContext
             try
             {
                 _controller.RestoreDefault();
+                // RestoreDefault 不抛；LastWriteFailure 为空才算回落成功。
+                hardwareRestored = _controller.LastWriteFailure is null;
             }
             catch
             {
                 // 保持 NORMAL 兜底。
             }
+        }
+
+        if (!hardwareRestored)
+        {
+            UpdateMenuState();
+            ShowBalloon(
+                "强冷安全超时",
+                "强冷已满安全时限，但自动回落失败（设备写入异常）。请手动检查风扇档位。",
+                ToolTipIcon.Warning);
+            return;
         }
 
         TrySave();
@@ -389,19 +403,23 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         _config.Mode = ThermalMode.Auto;
-        _telemetryFellBack = true;
         _timeoutNotified = false;
         _policy.Reset();
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
+
+        // 配置持久化与硬件档位不得分叉、虚报成功：RestoreDefault 失败不置 _telemetryFellBack、不 persist。
+        var hardwareRestored = false;
         try
         {
             _controller.SetLevel(FanLevel.DytcPerformance);
+            hardwareRestored = true;
         }
         catch
         {
             try
             {
                 _controller.RestoreDefault();
+                hardwareRestored = _controller.LastWriteFailure is null;
             }
             catch
             {
@@ -409,6 +427,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
         }
 
+        if (!hardwareRestored)
+        {
+            UpdateMenuState();
+            return "回落安全策略失败（设备写入异常），请检查硬件连接。";
+        }
+
+        _telemetryFellBack = true;
         TrySave();
         UpdateMenuState();
         return "已回落安全策略（DYTC 性能档），请检查管理员权限或 LibreHardwareMonitor 可用性。";
@@ -518,6 +543,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void SetForceMaxTimeout(TimeSpan timeout)
     {
+        // 重选同值不重置 3h 安全窗口：换超时才重建控制器（SetLevel(MaxCooling) 会重置 deadline）。
+        if (_config.ForceMaxTimeout == timeout)
+        {
+            return;
+        }
+
         // 整个“换控制器 + 切档 + 换配置”在同一闸门内完成：收尾开始后直接放弃，
         // 且不会出现“控制器已换、配置未换”的撕裂（新控制器先在局部变量上切档）。
         bool applied;

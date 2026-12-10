@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using LenovoFanGuard.Core.Startup;
 using Xunit;
 
@@ -9,6 +10,7 @@ namespace LenovoFanGuard.Core.Tests.Startup;
 /// 进程已退出但后代占住管道导致读取永不 EOF 时不得无界阻塞；
 /// 超时路径不得弃置在飞读任务（未观察异常/管道句柄泄漏来源）。
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class BoundedProcessRunnerTests
 {
     [Fact]

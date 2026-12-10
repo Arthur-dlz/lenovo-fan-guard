@@ -64,13 +64,19 @@ public sealed class ExecutionStateSleepGuard : ISleepGuard
     /// <summary>
     /// 幂等释放：非活跃时只标记已释放；活跃时先标记已释放并清状态，再做 best-effort
     /// 释放，异常不向 using/调用方抛出（系统执行状态由 OS 在进程退出时兜底清理）。
-    /// 必须与首次调用同线程。
+    /// 跨线程调用不抛（IDisposable 契约要求 Dispose 不抛异常，避免 using/finally
+    /// 掩盖原始异常）：只记日志性跳过，不做线程级覆盖。
     /// </summary>
     public void Dispose()
     {
         lock (_gate)
         {
-            EnsureOwnerThread();
+            if (_ownerThreadId is { } owner && owner != Environment.CurrentManagedThreadId)
+            {
+                // 跨线程 Dispose 不抛：线程级执行状态由 OS 在进程退出时兜底清理。
+                return;
+            }
+
             if (_disposed)
             {
                 return;

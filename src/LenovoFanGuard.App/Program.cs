@@ -83,28 +83,35 @@ internal static class Program
         }
     }
 
+    /// <summary>EmergencyRestoreNormal 跨线程互斥：UI 异常/非 UI 异常/finally/SessionEnding 四路并发不重入。</summary>
+    private static readonly object _emergencyGate = new();
+
     /// <summary>
     /// 异常/关机路径的强制安全回落：先让托盘上下文尽力停掉续保与 DYTC 档，
     /// 再直接写强冷 NORMAL(0)。两段都 best-effort，保证 NORMAL 至少发一次。
+    /// 四路并发调用用 <see cref="_emergencyGate"/> 互斥，避免直连写与在飞写交错。
     /// </summary>
     internal static void EmergencyRestoreNormal(TrayApplicationContext? context)
     {
-        try
+        lock (_emergencyGate)
         {
-            context?.EmergencyShutdown();
-        }
-        catch
-        {
-            // 上下文已损坏也继续直连设备兜底。
-        }
+            try
+            {
+                context?.EmergencyShutdown();
+            }
+            catch
+            {
+                // 上下文已损坏也继续直连设备兜底。
+            }
 
-        try
-        {
-            new EnergyDrvTransport().WriteMaxCooling(false);
-        }
-        catch
-        {
-            // 无设备/无权限时无法兜底，进程退出由固件自身兜底。
+            try
+            {
+                new EnergyDrvTransport().WriteMaxCooling(false);
+            }
+            catch
+            {
+                // 无设备/无权限时无法兜底，进程退出由固件自身兜底。
+            }
         }
     }
 

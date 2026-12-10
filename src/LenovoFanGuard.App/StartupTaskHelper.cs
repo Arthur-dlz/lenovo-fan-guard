@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using LenovoFanGuard.Core.Startup;
@@ -96,8 +98,62 @@ internal static class StartupTaskHelper
             return null;
         }
 
+        // 用户可写目录（Downloads 便携解压）注册 HighestAvailable 自启构成提权缺口：
+        // 中完整性用户可替换 exe，计划任务以管理员令牌执行。拒绝非管理员不可写目录。
+        if (IsDirectoryUserWritable(Path.GetDirectoryName(path)))
+        {
+            error = "可执行文件所在目录对普通用户可写（如 Downloads），拒绝注册自启任务；请先安装到 Program Files 等管理员目录。";
+            return null;
+        }
+
         error = null;
         return Path.GetFullPath(path);
+    }
+
+    /// <summary>判定目录是否对非管理员用户可写（Everyone/Users/Authenticated Users 有写权）。</summary>
+    private static bool IsDirectoryUserWritable(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return true;
+        }
+
+        try
+        {
+            var acl = new DirectoryInfo(directory).GetAccessControl();
+            var nonAdminWriteSids = new[]
+            {
+                new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            };
+
+            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow)
+                {
+                    continue;
+                }
+
+                if ((rule.FileSystemRights & (FileSystemRights.Write | FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.Delete)) == 0)
+                {
+                    continue;
+                }
+
+                var sid = (SecurityIdentifier)rule.IdentityReference;
+                if (nonAdminWriteSids.Any(s => sid == s))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            // ACL 读不到视为不可写（fail-safe：不注册）。
+            return true;
+        }
     }
 
     /// <summary>无 shell 启动 schtasks；失败/超时返回 null，不抛异常。</summary>

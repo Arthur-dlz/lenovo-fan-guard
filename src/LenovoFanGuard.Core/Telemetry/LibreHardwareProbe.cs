@@ -9,6 +9,9 @@ namespace LenovoFanGuard.Core.Telemetry;
 /// </summary>
 public sealed class LibreHardwareProbe : ILibreHardwareProbe
 {
+    /// <summary>TryRead 与 Dispose 竞态闸门：遥测 Task.Run 后台线程与退出 Dispose 不得踩已释放句柄。</summary>
+    private readonly object _gate = new();
+
     private Computer? _computer;
     private bool _disposed;
 
@@ -27,60 +30,66 @@ public sealed class LibreHardwareProbe : ILibreHardwareProbe
 
     public bool TryRead(out IReadOnlyList<LibreHardwareSensorReading> readings)
     {
-        readings = Array.Empty<LibreHardwareSensorReading>();
-        if (_disposed || _computer is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            var list = new List<LibreHardwareSensorReading>();
-            foreach (var hardware in _computer.Hardware)
-            {
-                if (hardware.HardwareType != HardwareType.Cpu)
-                {
-                    continue;
-                }
-
-                hardware.Update();
-                foreach (var subHardware in hardware.SubHardware)
-                {
-                    subHardware.Update();
-                    AddSensors(subHardware, list);
-                }
-
-                AddSensors(hardware, list);
-            }
-
-            readings = list;
-            return list.Count > 0;
-        }
-        catch
+        lock (_gate)
         {
             readings = Array.Empty<LibreHardwareSensorReading>();
-            return false;
+            if (_disposed || _computer is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                var list = new List<LibreHardwareSensorReading>();
+                foreach (var hardware in _computer.Hardware)
+                {
+                    if (hardware.HardwareType != HardwareType.Cpu)
+                    {
+                        continue;
+                    }
+
+                    hardware.Update();
+                    foreach (var subHardware in hardware.SubHardware)
+                    {
+                        subHardware.Update();
+                        AddSensors(subHardware, list);
+                    }
+
+                    AddSensors(hardware, list);
+                }
+
+                readings = list;
+                return list.Count > 0;
+            }
+            catch
+            {
+                readings = Array.Empty<LibreHardwareSensorReading>();
+                return false;
+            }
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        try
-        {
-            _computer?.Close();
-        }
-        catch
-        {
-            // best-effort：关闭失败不影响释放语义。
-        }
+            _disposed = true;
+            try
+            {
+                _computer?.Close();
+            }
+            catch
+            {
+                // best-effort：关闭失败不影响释放语义。
+            }
 
-        _computer = null;
+            _computer = null;
+        }
     }
 
     private static void AddSensors(LhmHardware hardware, List<LibreHardwareSensorReading> list)

@@ -238,15 +238,17 @@ public sealed class SleepGuardTests
     }
 
     [Fact]
-    public void Dispose_FromDifferentThread_ThrowsInvalidOperationException_AndKeepsActive()
+    public void Dispose_FromDifferentThread_DoesNotThrow_AndKeepsActive()
     {
+        // IDisposable 契约：Dispose 不得抛异常（避免 using/finally 掩盖原始异常）。
+        // 跨线程 Dispose 只跳过（线程级执行状态由 OS 兜底清理），不覆盖状态。
         var api = new RecordingExecutionStateApi();
         using var guard = new ExecutionStateSleepGuard(api);
         guard.Enable();
 
         var exception = CaptureOnOtherThread(() => guard.Dispose());
 
-        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Null(exception);
         Assert.True(guard.IsActive);
         Assert.Equal(new[] { KeepAwake }, api.Calls);
     }
