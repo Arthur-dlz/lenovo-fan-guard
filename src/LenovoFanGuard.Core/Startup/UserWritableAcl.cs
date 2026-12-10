@@ -29,9 +29,24 @@ public static class UserWritableAcl
         | FileSystemRights.TakeOwnership;
 
     /// <summary>
+    /// 仅 elevated 才在令牌中启用的 SID：UAC 过滤令牌里为 deny-only（Medium IL 不可作
+    /// Allow ACE 匹配），elevated 后转启用组必入 <c>WindowsIdentity.Groups</c>。剔除防
+    /// fail-close（t13 评审修-5）：不剔会把 Program Files 默认 ACL（Administrators
+    /// FullControl）误判「用户可写」拒注册，正常安装路径自启全不可用。含
+    /// BUILTIN\Administrators（S-1-5-32-544）与「本地帐户且属 Administrators」（S-1-5-114）。
+    /// </summary>
+    private static readonly SecurityIdentifier[] ElevatedOnlySids =
+    {
+        new(WellKnownSidType.BuiltinAdministratorsSid, null),
+        new("S-1-5-114"),
+    };
+
+    /// <summary>
     /// <paramref name="acl"/> 是否对白名单 SID 可写。白名单缺 <paramref name="userSid"/>/
     /// <paramref name="userGroups"/>（令牌组，INTERACTIVE 等）会让 Medium IL 同用户可写场景
     /// 被放行（fail-open），调用方必须传 <c>WindowsIdentity.GetCurrent()</c> 的 User+Groups。
+    /// <paramref name="userGroups"/> 中仅 elevated 可用的 SID（Administrators/S-1-5-114）
+    /// 不算 Medium IL 可写证据，比对时剔除。
     /// </summary>
     public static bool IsUserWritable(
         FileSystemSecurity acl,
@@ -53,7 +68,8 @@ public static class UserWritableAcl
 
         if (userGroups is not null)
         {
-            writableSids.AddRange(userGroups);
+            writableSids.AddRange(
+                userGroups.Where(g => !ElevatedOnlySids.Any(e => e == g)));
         }
 
         // 属主隐含 READ_CONTROL|WRITE_DAC，可自改 ACL 加回写 ACE，等效可写（t13 评审修-3）。

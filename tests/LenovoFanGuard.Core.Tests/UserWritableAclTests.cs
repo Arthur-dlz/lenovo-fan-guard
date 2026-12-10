@@ -148,4 +148,38 @@ public sealed class UserWritableAclTests
 
         Assert.False(UserWritableAcl.IsUserWritable(acl, userSid, new[] { unrelated }));
     }
+
+    [Theory]
+    [InlineData("S-1-5-32-544")]
+    [InlineData("S-1-5-114")]
+    public void IsUserWritable_ElevatedOnlySidFullControlAce_ReturnsFalse(string elevatedSidSddl)
+    {
+        // t13 评审修-5：elevated 令牌 Groups 必含启用组 BUILTIN\Administrators（S-1-5-32-544）
+        // 与 S-1-5-114，但 UAC 过滤令牌里它们是 deny-only（Medium IL 不可作 Allow 匹配）。
+        // Program Files 默认 ACL 授 Administrators FullControl——若不剔除，正常安装路径
+        // 自启全被拒（fail-open 修成 fail-close）。锁「Administrators FullControl 不得误判可写」。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        var elevatedSid = new SecurityIdentifier(elevatedSidSddl);
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(
+            elevatedSid, FileSystemRights.FullControl, AccessControlType.Allow));
+
+        Assert.False(UserWritableAcl.IsUserWritable(acl, userSid, new[] { elevatedSid }));
+    }
+
+    [Fact]
+    public void IsUserWritable_OwnerElevatedOnlyAdministrators_ReturnsFalse()
+    {
+        // elevated 产物默认 owner=Administrators：属主若是仅 elevated 可用 SID，
+        // 不得当作 Medium IL 可写证据（否则 Program Files 安装也拒）。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(
+            userSid, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+
+        Assert.False(UserWritableAcl.IsUserWritable(
+            acl, userSid, new[] { BuiltinAdministrators, new SecurityIdentifier("S-1-5-114") }));
+    }
 }
