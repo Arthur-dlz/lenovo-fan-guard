@@ -11,7 +11,7 @@ namespace LenovoFanGuard.Core.Tests;
 /// 也禁止 telemetry/max/dytc/dytc-set/flip/sleepguard 等任何会进入 Execute 的合法组合——
 /// 这些路径会真开 <c>\\.\EnergyDrv</c>、写强冷/DYTC 档位或在测试机上真跑续保循环。
 /// 只允许：空参数/帮助、未知命令、非 -- 开头的畸形参数、非数字值、以及各命令的越界数值。
-/// RunEmergencyRestore 的 3 例只碰静态急停钩子，不打开设备、不写档。
+/// RunEmergencyRestore/IsWriteCommandInFlight 的急停钩子用例只碰静态急停钩子，不打开设备、不写档。
 /// </para>
 /// </summary>
 public sealed class CliCommandsTests
@@ -114,6 +114,74 @@ public sealed class CliCommandsTests
         try
         {
             Assert.Null(Record.Exception(CliCommands.RunEmergencyRestore));
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
+    }
+
+    [Fact]
+    public void IsWriteCommandInFlight_WhenNoHookRegistered_ReturnsFalse()
+    {
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            Assert.False(CliCommands.IsWriteCommandInFlight);
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
+    }
+
+    [Fact]
+    public void IsWriteCommandInFlight_WhenHookRegistered_ReturnsTrue()
+    {
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            CliCommands.SetEmergencyRestore(() => { });
+
+            Assert.True(CliCommands.IsWriteCommandInFlight);
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
+    }
+
+    [Fact]
+    public void IsWriteCommandInFlight_AfterRunEmergencyRestoreWithoutClear_ReturnsTrue()
+    {
+        // 急停触发后钩子已消费但中断语境仍在：写档在途须继续视为在飞，
+        // 否则 Ctrl+C 在收尾前二次到来会被当只读放行终止进程。
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            CliCommands.SetEmergencyRestore(() => { });
+            CliCommands.RunEmergencyRestore();
+
+            Assert.True(CliCommands.IsWriteCommandInFlight);
+        }
+        finally
+        {
+            CliCommands.ClearEmergencyRestore();
+        }
+    }
+
+    [Fact]
+    public void IsWriteCommandInFlight_AfterClear_ReturnsFalse()
+    {
+        CliCommands.ClearEmergencyRestore();
+        try
+        {
+            CliCommands.SetEmergencyRestore(() => { });
+            CliCommands.RunEmergencyRestore();
+
+            CliCommands.ClearEmergencyRestore();
+
+            Assert.False(CliCommands.IsWriteCommandInFlight);
         }
         finally
         {

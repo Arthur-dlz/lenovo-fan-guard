@@ -106,11 +106,18 @@ internal static class StartupTaskHelper
             return null;
         }
 
+        // exe 自身 ACL 同口径核查（t13 必修-2）：目录收紧但 exe 文件留用户写 ACE 仍可替换。
+        if (IsFileUserWritable(path))
+        {
+            error = "可执行文件自身对普通用户可写，拒绝注册自启任务；请先收紧文件 ACL 或重新安装到管理员目录。";
+            return null;
+        }
+
         error = null;
         return Path.GetFullPath(path);
     }
 
-    /// <summary>判定目录是否对非管理员用户可写（Everyone/Users/Authenticated Users 有写权）。</summary>
+    /// <summary>判定目录是否对非管理员用户可写（Everyone/Users/Authenticated Users/当前用户 SID 有写权）。</summary>
     private static bool IsDirectoryUserWritable(string? directory)
     {
         if (string.IsNullOrWhiteSpace(directory))
@@ -121,37 +128,26 @@ internal static class StartupTaskHelper
         try
         {
             var acl = new DirectoryInfo(directory).GetAccessControl();
-            var nonAdminWriteSids = new[]
-            {
-                new SecurityIdentifier(WellKnownSidType.WorldSid, null),
-                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
-                new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
-            };
-
-            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-            {
-                if (rule.AccessControlType != AccessControlType.Allow)
-                {
-                    continue;
-                }
-
-                if ((rule.FileSystemRights & (FileSystemRights.Write | FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.Delete)) == 0)
-                {
-                    continue;
-                }
-
-                var sid = (SecurityIdentifier)rule.IdentityReference;
-                if (nonAdminWriteSids.Any(s => sid == s))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return UserWritableAcl.IsUserWritable(acl, WindowsIdentity.GetCurrent().User);
         }
         catch
         {
             // ACL 读不到视为不可写（fail-safe：不注册）。
+            return true;
+        }
+    }
+
+    /// <summary>判定 exe 自身是否对非管理员用户可写（与目录核查同谓词、同 fail-safe 口径）。</summary>
+    private static bool IsFileUserWritable(string file)
+    {
+        try
+        {
+            var acl = new FileInfo(file).GetAccessControl();
+            return UserWritableAcl.IsUserWritable(acl, WindowsIdentity.GetCurrent().User);
+        }
+        catch
+        {
+            // 与目录核查同口径：ACL 读不到/判定抛按可写处理（fail-safe：不注册）。
             return true;
         }
     }

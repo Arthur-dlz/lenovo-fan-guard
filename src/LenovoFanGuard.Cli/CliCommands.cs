@@ -10,7 +10,7 @@ namespace LenovoFanGuard.Cli;
 /// 实机验证工具命令集：遥测、三级档位、强冷/DYTC 续保、EC 翻转与挂机护航。
 /// 所有写档命令 try/finally 兜底 RestoreDefault，命令时长均设上限防止 24×7 死锁 100%。
 /// 写档期间同时挂接进程级急停（Ctrl+C / 进程退出），避免中断后遗留 FAST 或 DYTC 档位。
-/// 退出码：0 成功 / 2 用法错误 / 3 notCovered（设备缺失、无权限、Win32 失败）/ 1 意外。
+/// 退出码：0 成功 / 2 用法错误 / 3 notCovered（设备缺失、无权限、Win32 失败，或急停中断）/ 1 意外。
 /// </summary>
 internal static class CliCommands
 {
@@ -41,6 +41,14 @@ internal static class CliCommands
 
     /// <summary>急停是否已触发（写档循环据此提前退出，避免读数被钩子写入污染）。</summary>
     internal static bool EmergencyTriggered => _emergencyTriggered;
+
+    /// <summary>
+    /// 写档是否在飞（钩子已注册或急停已触发）。Ctrl+C 处理器据此分流：
+    /// 只读命令放行走默认终止（不再永久拦截逼关终端），写档命令才 e.Cancel=true
+    /// 做一次性急停回写。
+    /// </summary>
+    internal static bool IsWriteCommandInFlight
+        => Volatile.Read(ref _emergencyRestore) is not null || _emergencyTriggered;
 
     /// <summary>
     /// 执行并取走急停动作（只跑一次：Ctrl+C 与 ProcessExit 可能连续触发）。
@@ -152,6 +160,7 @@ internal static class CliCommands
             var transport = new EnergyDrvTransport();
             var controller = new EnergyDrvFanController(transport);
             SetEmergencyRestore(controller.RestoreDefault);
+            var interrupted = false;
             try
             {
                 var sequence = new[]
@@ -160,6 +169,12 @@ internal static class CliCommands
                 };
                 foreach (var level in sequence)
                 {
+                    // t13 必修-6：急停回写 NORMAL 后不得继续 sequence 下一项（防中断后重拉 FAST）。
+                    if (EmergencyTriggered)
+                    {
+                        break;
+                    }
+
                     controller.SetLevel(level);
                     Console.WriteLine($"set={level} current={controller.CurrentLevel}");
                     TickFor(controller, TimeSpan.FromSeconds(holdSeconds));
@@ -168,10 +183,12 @@ internal static class CliCommands
             finally
             {
                 controller.RestoreDefault();
+                // t13 必修-6：清标志前捕获中断状态（ClearEmergencyRestore 会清标志，尾部再读恒 0）。
+                interrupted = EmergencyTriggered;
                 ClearEmergencyRestore();
             }
 
-            return 0;
+            return interrupted ? NotCoveredExitCode : 0;
         });
     }
 
@@ -187,8 +204,15 @@ internal static class CliCommands
             var transport = new EnergyDrvTransport();
             var controller = new EnergyDrvFanController(transport);
             SetEmergencyRestore(controller.RestoreDefault);
+            var interrupted = false;
             try
             {
+                // t13 必修-3：注册钩子→首写微窗口内急停后不得再拉 FAST 档。
+                if (EmergencyTriggered)
+                {
+                    return NotCoveredExitCode;
+                }
+
                 controller.SetLevel(FanLevel.MaxCooling);
                 Console.WriteLine(
                     $"set=MaxCooling safetyTimeout={controller.MaxCoolingSafetyTimeout} " +
@@ -260,10 +284,12 @@ internal static class CliCommands
             finally
             {
                 controller.RestoreDefault();
+                // t13 必修-3：清标志前捕获中断状态（清标志后尾部再读恒 0）。
+                interrupted = EmergencyTriggered;
                 ClearEmergencyRestore();
             }
 
-            return 0;
+            return interrupted ? NotCoveredExitCode : 0;
         });
     }
 
@@ -279,8 +305,15 @@ internal static class CliCommands
             var transport = new EnergyDrvTransport();
             var controller = new EnergyDrvFanController(transport);
             SetEmergencyRestore(controller.RestoreDefault);
+            var interrupted = false;
             try
             {
+                // t13 必修-6：注册钩子→首写微窗口内急停后不得再拉 DYTC 档。
+                if (EmergencyTriggered)
+                {
+                    return NotCoveredExitCode;
+                }
+
                 controller.SetLevel(FanLevel.DytcPerformance);
                 Console.WriteLine($"set=DytcPerformance mode=0x{EnergyDrvProtocol.DytcPerformanceSetRequest:X}");
 
@@ -303,10 +336,13 @@ internal static class CliCommands
             finally
             {
                 controller.RestoreDefault();
+                // t13 必修-5：清标志前捕获中断状态——ClearEmergencyRestore 会清
+                // _emergencyTriggered，尾部再读是死逻辑（恒 return 0）。
+                interrupted = EmergencyTriggered;
                 ClearEmergencyRestore();
             }
 
-            return EmergencyTriggered ? NotCoveredExitCode : 0;
+            return interrupted ? NotCoveredExitCode : 0;
         });
     }
 
@@ -337,8 +373,15 @@ internal static class CliCommands
 
             SetEmergencyRestore(() => RestoreDytcSet(transport, initial));
             var restored = false;
+            var interrupted = false;
             try
             {
+                // t13 必修-3：注册钩子→首写微窗口内急停后不得再拉 DYTC 档。
+                if (EmergencyTriggered)
+                {
+                    return NotCoveredExitCode;
+                }
+
                 EnsureWriteSucceeded(
                     transport.SetDytcPerformance(EnergyDrvProtocol.DytcPerformanceSetRequest),
                     "写 DYTC 性能档");
@@ -347,11 +390,13 @@ internal static class CliCommands
             finally
             {
                 restored = RestoreDytcSet(transport, initial);
+                // t13 必修-3：清标志前捕获中断状态（清标志后尾部再读恒 0）。
+                interrupted = EmergencyTriggered;
                 ClearEmergencyRestore();
             }
 
             EnsureWriteSucceeded(restored, "回写 NORMAL/初始档");
-            return 0;
+            return interrupted ? NotCoveredExitCode : 0;
         });
 
     /// <summary>
@@ -409,8 +454,15 @@ internal static class CliCommands
         {
             var transport = new EnergyDrvTransport();
             SetEmergencyRestore(() => transport.WriteMaxCooling(false));
+            var interrupted = false;
             try
             {
+                // t13 必修-3：注册钩子→首写微窗口内急停后不得再拉 FAST 档。
+                if (EmergencyTriggered)
+                {
+                    return NotCoveredExitCode;
+                }
+
                 EnsureWriteSucceeded(transport.WriteMaxCooling(true), "写强冷 FAST");
                 Thread.Sleep(200);
                 Console.WriteLine($"afterFast200ms={transport.ReadMaxCoolingState()} (期望 3=FAST)");
@@ -423,10 +475,12 @@ internal static class CliCommands
             {
                 // 退出兜底 best-effort：失败已在主路径暴露，不覆盖原始异常。
                 transport.WriteMaxCooling(false);
+                // t13 必修-3：清标志前捕获中断状态（清标志后尾部再读恒 0）。
+                interrupted = EmergencyTriggered;
                 ClearEmergencyRestore();
             }
 
-            return 0;
+            return interrupted ? NotCoveredExitCode : 0;
         });
 
     private static int RunSleepGuard(Dictionary<string, string?> options)
@@ -583,7 +637,7 @@ internal static class CliCommands
               flip                                 FAST→200ms→读→NORMAL→200ms→读
               sleepguard  [--minutes 1..30]        挂机护航 Enable 后等待，Dispose 释放
 
-            Exit codes: 0 success, 2 usage, 3 notCovered (device/permission/Win32), 1 unexpected.
+            Exit codes: 0 success, 2 usage, 3 notCovered (device/permission/Win32, or emergency interrupt), 1 unexpected.
             """);
     }
 }

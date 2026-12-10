@@ -35,8 +35,27 @@ public sealed class Win32EnergyDrvIo : IEnergyDrvIo
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
 
-        // 驱动截断写不足 4 字节时不能静默按 0 返回（与真 NORMAL(133)/状态 0 不可分），
+        // 校验与解码按 outputSize 分流（t13 必修-1）：
+        // 写型成功 bytesReturned=0 属正常，不得被 4 字节校验拦截——DeviceIoControl 成功后
+        // 抛错会把物理已写入报成失败，状态机全乱；
+        // 读型驱动截断不足 4 字节时不能静默按 0 返回（与真 NORMAL(133)/状态 0 不可分），
         // 消费方会按虚构硬件状态决策——必须校验实际返回字节数。
+        return DecodeOutput(outputSize, outputBytes, bytesReturned);
+    }
+
+    /// <summary>
+    /// 输出校验与解码纯函数（按 <paramref name="outputSize"/> 分流）：
+    /// 0 = 写型 IOCTL，成功时 <paramref name="bytesReturned"/> 为 0 属正常，不校验、恒返 0；
+    /// 其余 = 读型，<paramref name="bytesReturned"/> 不足 4 字节截断抛
+    /// <see cref="Win32Exception"/>，正常时解码前 4 字节。
+    /// </summary>
+    internal static uint DecodeOutput(uint outputSize, byte[] outputBytes, uint bytesReturned)
+    {
+        if (outputSize == 0)
+        {
+            return 0;
+        }
+
         if (bytesReturned < sizeof(uint))
         {
             throw new Win32Exception($"驱动返回字节数不足：{bytesReturned} < {sizeof(uint)}");
