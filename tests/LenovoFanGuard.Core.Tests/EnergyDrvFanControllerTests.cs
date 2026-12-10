@@ -377,6 +377,56 @@ public sealed class EnergyDrvFanControllerTests
     }
 
     [Fact]
+    public void Tick_AfterSafetyTimeout_WhenNormalWriteFails_ExternalRestoreDefault_DoesNotResumeFastRefresh()
+    {
+        // App 超时错误路径（HandleSafetyTimeout catch）会调 public RestoreDefault()：
+        // 续保守卫不得依赖 MaxCoolingTimedOut（它被 RestoreDefault 无条件清掉），
+        // 否则设备恢复后下一拍落入续保分支重拉 FAST——安全超时后强冷复活（24×7 红线失守）。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick(); // 到期：回落失败 → 退避 + 锁续保
+
+        controller.RestoreDefault(); // 模拟 HandleSafetyTimeout 错误路径：清 MaxCoolingTimedOut
+        Assert.False(controller.MaxCoolingTimedOut);
+
+        transport.WriteMaxCoolingSucceeds = true; // 短暂故障后设备恢复
+        var callsBefore = transport.Calls.Count;
+        time.Now += TimeSpan.FromMilliseconds(500);
+
+        var exception = Record.Exception(controller.Tick);
+
+        Assert.Null(exception);
+        Assert.Equal(callsBefore, transport.Calls.Count);
+        Assert.DoesNotContain("fast", transport.Calls.Skip(callsBefore));
+    }
+
+    [Fact]
+    public void Tick_AfterExpiredLatch_SetLevelMaxCooling_ReenablesRefresh()
+    {
+        // 闩锁仅 SetLevel 清除：用户重新授权强冷后续保必须恢复正常（不得永锁）。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick(); // 回落失败 → 锁续保
+        transport.WriteMaxCoolingSucceeds = true;
+
+        controller.SetLevel(FanLevel.MaxCooling);
+        time.Now += TimeSpan.FromSeconds(9);
+        controller.Tick();
+
+        Assert.Equal(new[] { "normal", "fast" }, transport.Calls.Skip(transport.Calls.Count - 2));
+    }
+
+    [Fact]
     public void Tick_AfterSafetyTimeout_WhenTransportThrows_AdvancesDeadlineForBackoff()
     {
         // 抛异常形态（自定义传输）与 false-return 形态同语义：回落失败也必须退避推进
