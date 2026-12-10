@@ -24,8 +24,11 @@ public interface IFanController
     /// <summary>当前实际档位（以最近一次成功写入为准）。</summary>
     FanLevel CurrentLevel { get; }
 
-    /// <summary>强冷是否因安全超时被强制回落（最近一次 Tick/RestoreDefault 后有效）。</summary>
+    /// <summary>强冷是否因安全超时被强制回落（最近一次 Tick/看门狗兜底/RestoreDefault 后有效）。</summary>
     bool MaxCoolingTimedOut { get; }
+
+    /// <summary>强冷安全超时（默认 3h，允许 2–4h）。到期由实现内独立看门狗兜底回落，不依赖调用方 Tick（集成扫描 #66）。</summary>
+    TimeSpan MaxCoolingSafetyTimeout { get; }
 
     /// <summary>最近一次写设备失败的说明；null 表示无失败。RestoreDefault 失败通道也走本属性。</summary>
     string? LastWriteFailure { get; }
@@ -45,8 +48,9 @@ public interface IFanController
 
     /// <summary>
     /// 由调用方按固定间隔（CLI/托盘约 500ms–1s）驱动：强冷满 8.95s 续保一次、
-    /// DYTC 满 30s 重发 SET、到达强冷安全时限强制回落。不调用本方法则
-    /// <see cref="FanLevel.MaxCooling"/> 的限时不会生效。
+    /// DYTC 满 30s 重发 SET、到达强冷安全时限强制回落。安全时限回落由实现内独立看门狗
+    /// 兜底（挂钟到点即回落，不依赖本方法被调用；Tick 线程挂死不得永久 100% 强冷），
+    /// 但 8.95s/30s 续保仍需本方法驱动——不调用本方法强冷不续保、DYTC 不续发。
     /// 最大 tick 间隔不得超过安全超时（默认 3h）；实现续保走 EnsureWrite，
     /// 写失败抛 <see cref="System.ComponentModel.Win32Exception"/>，
     /// 调用方需按「写失败即档位未生效」处理。

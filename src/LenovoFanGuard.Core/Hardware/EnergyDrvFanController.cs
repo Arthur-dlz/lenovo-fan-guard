@@ -29,6 +29,13 @@ public sealed class EnergyDrvFanController : IFanController
     private DateTimeOffset _maxCoolingDeadline;
 
     /// <summary>
+    /// 独立安全看门狗（集成扫描 #66）：挂到强冷安全时限，到点兜底回落，
+    /// 不依赖调用方 Tick——Tick 线程挂死不得永久 100% 强冷（24×7 红线）。
+    /// 只做到期/退避回落，不做 8.95s/30s 续保（续保语义仍归 Tick）。
+    /// </summary>
+    private readonly ITimer? _safetyWatchdog;
+
+    /// <summary>
     /// 强冷续保闩锁：回落未成功（安全时限到期或外部 RestoreDefault 写失败）时置位，
     /// 锁住续保（24×7 红线）。仅 <see cref="SetLevel(FanLevel)"/> 成功路径清除
     /// （用户重新授权强冷）——不得复用 <see cref="MaxCoolingTimedOut"/>：它会被
@@ -63,6 +70,13 @@ public sealed class EnergyDrvFanController : IFanController
         }
 
         _initialDytcMode = _transport.TryGetDytcPerformance(out var initialMode) ? initialMode : null;
+
+        // 先挂无限期（未入强冷不唤醒）；SetLevel(MaxCooling) 时挂到安全时限。
+        _safetyWatchdog = _time.CreateTimer(
+            static state => ((EnergyDrvFanController)state!).SafetyWatchdogTick(),
+            this,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
     }
 
     /// <inheritdoc />
@@ -131,6 +145,7 @@ public sealed class EnergyDrvFanController : IFanController
                     _maxCoolingDeadline = _lastMaxRefresh + MaxCoolingSafetyTimeout;
                     _maxCoolingTimedOut = false;
                     _maxCoolingRefreshLock = false;
+                    ArmSafetyWatchdog();
                     break;
 
                 case FanLevel.DytcPerformance:
@@ -141,12 +156,14 @@ public sealed class EnergyDrvFanController : IFanController
                     _currentLevel = FanLevel.DytcPerformance;
                     _lastDytcRefresh = _time.GetUtcNow();
                     _maxCoolingTimedOut = false;
+                    DisarmSafetyWatchdog();
                     break;
 
                 case FanLevel.EcAuto:
                     EnsureWrite(_transport.WriteMaxCooling(false), "写强冷 NORMAL");
                     _currentLevel = FanLevel.EcAuto;
                     _maxCoolingTimedOut = false;
+                    DisarmSafetyWatchdog();
                     break;
 
                 default:
@@ -300,6 +317,7 @@ public sealed class EnergyDrvFanController : IFanController
         {
             // 以最近一次成功写入为准：NORMAL 写成功才置 EcAuto，失败时保持先前档不虚报。
             _currentLevel = FanLevel.EcAuto;
+            DisarmSafetyWatchdog();
         }
 
         // 初始档由 uint? 表达：null 时 RestoreDytcPerformance 不写任何 DYTC 值（只停续保）。
@@ -321,4 +339,64 @@ public sealed class EnergyDrvFanController : IFanController
     }
 
     private void RecordWriteFailure(string operation) => _lastWriteFailure = $"{operation}失败（设备写入返回失败）";
+
+    /// <summary>挂安全看门狗到强冷安全时限（一次性）；已到期/回拨由回调自行重挂。</summary>
+    private void ArmSafetyWatchdog()
+        => _safetyWatchdog?.Change(MaxCoolingSafetyTimeout, Timeout.InfiniteTimeSpan);
+
+    /// <summary>解除安全看门狗（离开强冷即无 100% 风险面）。</summary>
+    private void DisarmSafetyWatchdog()
+        => _safetyWatchdog?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+    /// <summary>
+    /// 看门狗到点（独立于调用方 Tick，集成扫描 #66）：只做到期/退避回落与超时置位，
+    /// 与 TickCore 的强冷到期分支同构，绝不重拉 FAST（24×7 红线）；续保仍归 Tick。
+    /// </summary>
+    private void SafetyWatchdogTick()
+    {
+        lock (_sync)
+        {
+            if (_currentLevel != FanLevel.MaxCooling)
+            {
+                DisarmSafetyWatchdog();
+                return;
+            }
+
+            var now = _time.GetUtcNow();
+
+            if (_maxCoolingRefreshLock)
+            {
+                // 与 TickCore 闩锁分支同构：退避到期才重试回落，否则整拍零写。
+                if (now >= _maxCoolingRetryAfter)
+                {
+                    RestoreDefaultCore();
+                }
+
+                if (_currentLevel == FanLevel.MaxCooling && now >= _maxCoolingDeadline)
+                {
+                    _maxCoolingTimedOut = true;
+                }
+            }
+            else if (now >= _maxCoolingDeadline)
+            {
+                // 与 TickCore 到期分支同构：到期兜底不抛；回落失败由 RestoreDefaultCore 置闩锁退避。
+                RestoreDefaultCore();
+                _maxCoolingTimedOut = true;
+            }
+
+            if (_currentLevel != FanLevel.MaxCooling)
+            {
+                DisarmSafetyWatchdog();
+                return;
+            }
+
+            // 仍停在强冷（提前触发/回拨/回落失败）：按下一个有意义的时刻重挂兜底。
+            var due = now < _maxCoolingDeadline
+                ? _maxCoolingDeadline - now
+                : _maxCoolingRefreshLock && _maxCoolingRetryAfter > now
+                    ? _maxCoolingRetryAfter - now
+                    : MaxCoolingRefreshInterval;
+            _safetyWatchdog?.Change(due, Timeout.InfiniteTimeSpan);
+        }
+    }
 }

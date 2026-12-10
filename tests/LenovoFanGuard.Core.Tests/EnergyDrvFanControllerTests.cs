@@ -15,7 +15,50 @@ public sealed class EnergyDrvFanControllerTests
     {
         public DateTimeOffset Now { get; set; } = new(2026, 12, 8, 0, 0, 0, TimeSpan.Zero);
 
+        /// <summary>安全看门狗注册的定时器（实现经 <see cref="CreateTimer"/> 创建）。</summary>
+        public FakeTimer? Timer { get; private set; }
+
         public override DateTimeOffset GetUtcNow() => Now;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Timer = new FakeTimer(callback, state, dueTime, period);
+            return Timer;
+        }
+    }
+
+    /// <summary>捕获回调的假定时器：<see cref="Fire"/> 模拟到点触发，<see cref="Due"/> 记录挂钟。</summary>
+    private sealed class FakeTimer : ITimer
+    {
+        private readonly TimerCallback _callback;
+        private readonly object? _state;
+
+        public FakeTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _callback = callback;
+            _state = state;
+            Due = dueTime;
+            Period = period;
+        }
+
+        public TimeSpan Due { get; private set; }
+
+        public TimeSpan Period { get; private set; }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            Due = dueTime;
+            Period = period;
+            return true;
+        }
+
+        public void Fire() => _callback(_state);
+
+        public void Dispose()
+        {
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class FakeEnergyDrvTransport : IEnergyDrvTransport
@@ -754,5 +797,89 @@ public sealed class EnergyDrvFanControllerTests
 
         Assert.Throws<Win32Exception>(controller.Tick);
         Assert.NotNull(controller.LastWriteFailure);
+    }
+
+    [Fact]
+    public void MaxCoolingSafetyTimeout_IsOnIfanControllerContract()
+    {
+        // 集成扫描 #66：安全超时值提进接口（此前仅具体类有），调用方按接口可读。
+        IFanController controller = new EnergyDrvFanController(
+            new FakeEnergyDrvTransport { GetSucceeds = true },
+            new FakeTimeProvider(),
+            TimeSpan.FromHours(2));
+
+        Assert.Equal(TimeSpan.FromHours(2), controller.MaxCoolingSafetyTimeout);
+    }
+
+    [Fact]
+    public void SafetyWatchdog_AfterDeadlineWithoutTick_RestoresDefaultAndFlagsTimeout()
+    {
+        // 集成扫描 #66 核心锁：调用方 Tick 线程挂死时安全时限仍必须生效（独立看门狗兜底），
+        // 否则限时纯靠 Tick 驱动 = fail-open，违背「防 24×7 死锁 100%」红线。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+        transport.Calls.Clear();
+
+        time.Now += TimeSpan.FromHours(3);
+        time.Timer!.Fire(); // 不调用 controller.Tick()
+
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.True(controller.MaxCoolingTimedOut);
+        Assert.Equal(new[] { "normal", "restore:0xBEEF" }, transport.Calls);
+    }
+
+    [Fact]
+    public void SafetyWatchdog_BeforeDeadline_FireDoesNotWriteAndKeepsMaxCooling()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+        transport.Calls.Clear();
+
+        time.Now += TimeSpan.FromHours(1);
+        time.Timer!.Fire();
+
+        Assert.Empty(transport.Calls);
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+        Assert.False(controller.MaxCoolingTimedOut);
+    }
+
+    [Fact]
+    public void SafetyWatchdog_WhenRestoreFails_ReArmsRetryAndNeverPullsFast()
+    {
+        // 回落写失败仍不得重拉 FAST（24×7 红线），看门狗按退避重试且独立于调用方 Tick。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+        transport.WriteMaxCoolingSucceeds = false;
+        transport.Calls.Clear();
+
+        time.Now += TimeSpan.FromHours(3);
+        time.Timer!.Fire();
+
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+        Assert.True(controller.MaxCoolingTimedOut);
+        Assert.DoesNotContain("fast", transport.Calls);
+        Assert.Equal(1, transport.Calls.Count(c => c == "normal"));
+        // 退避重试已重挂（非无限挂起）。
+        Assert.NotEqual(Timeout.InfiniteTimeSpan, time.Timer.Due);
+        Assert.True(time.Timer.Due > TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void SafetyWatchdog_WhenLeavingMaxCooling_Disarms()
+    {
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        controller.SetLevel(FanLevel.EcAuto);
+
+        Assert.Equal(Timeout.InfiniteTimeSpan, time.Timer!.Due);
     }
 }
