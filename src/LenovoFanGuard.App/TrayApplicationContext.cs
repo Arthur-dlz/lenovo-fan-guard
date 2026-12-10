@@ -280,6 +280,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
 
         // 配置持久化与硬件档位不得分叉、虚报成功：硬件回落失败时不 TrySave、不弹「已回落」。
+        // RestoreDefault 成功才把 CurrentLevel 落到 EcAuto；LastWriteFailure 是粘性
+        // 「上次失败」通道（成功后不清空），不能用 is null 判本次成功——catch 路径
+        // 必先经 EnsureWrite 的 RecordWriteFailure，恒非空。
         var hardwareRestored = false;
         try
         {
@@ -293,8 +296,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             try
             {
                 _controller.RestoreDefault();
-                // RestoreDefault 不抛；LastWriteFailure 为空才算回落成功。
-                hardwareRestored = _controller.LastWriteFailure is null;
+                hardwareRestored = _controller.CurrentLevel == FanLevel.EcAuto;
             }
             catch
             {
@@ -408,6 +410,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _lastPolicyEvaluation = DateTimeOffset.UtcNow;
 
         // 配置持久化与硬件档位不得分叉、虚报成功：RestoreDefault 失败不置 _telemetryFellBack、不 persist。
+        // 用 CurrentLevel==EcAuto 判回落成功（LastWriteFailure 是粘性通道，catch 路径恒非空）。
         var hardwareRestored = false;
         try
         {
@@ -419,7 +422,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             try
             {
                 _controller.RestoreDefault();
-                hardwareRestored = _controller.LastWriteFailure is null;
+                hardwareRestored = _controller.CurrentLevel == FanLevel.EcAuto;
             }
             catch
             {

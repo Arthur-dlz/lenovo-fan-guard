@@ -19,19 +19,36 @@ internal static class CliCommands
 
     private static Action? _emergencyRestore;
 
+    /// <summary>急停触发信号：CancelKeyPress 设 e.Cancel=true 后进程不终止，
+    /// 写档循环必须检查本标志自行退出，否则急停写完 NORMAL 命令仍继续跑（证据污染）。</summary>
+    private static volatile bool _emergencyTriggered;
+
     /// <summary>
     /// 注册进程级急停动作（由 Program.cs 的 CancelKeyPress/ProcessExit 触发）。
     /// 动作只做 best-effort 回写，失败不回抛——中断现场不追加异常。
     /// </summary>
-    internal static void SetEmergencyRestore(Action restore) => _emergencyRestore = restore;
+    internal static void SetEmergencyRestore(Action restore)
+    {
+        _emergencyTriggered = false;
+        _emergencyRestore = restore;
+    }
 
-    internal static void ClearEmergencyRestore() => _emergencyRestore = null;
+    internal static void ClearEmergencyRestore()
+    {
+        _emergencyRestore = null;
+        _emergencyTriggered = false;
+    }
+
+    /// <summary>急停是否已触发（写档循环据此提前退出，避免读数被钩子写入污染）。</summary>
+    internal static bool EmergencyTriggered => _emergencyTriggered;
 
     /// <summary>
     /// 执行并取走急停动作（只跑一次：Ctrl+C 与 ProcessExit 可能连续触发）。
+    /// 触发后置 <see cref="_emergencyTriggered"/>，写档循环据此退出。
     /// </summary>
     internal static void RunEmergencyRestore()
     {
+        _emergencyTriggered = true;
         var restore = Interlocked.Exchange(ref _emergencyRestore, null);
         if (restore is null)
         {
@@ -179,7 +196,7 @@ internal static class CliCommands
 
                 var end = DateTime.UtcNow + TimeSpan.FromSeconds(seconds);
                 var nextRead = DateTime.UtcNow;
-                while (DateTime.UtcNow < end)
+                while (DateTime.UtcNow < end && !EmergencyTriggered)
                 {
                     controller.Tick();
                     if (DateTime.UtcNow >= nextRead)
@@ -191,9 +208,18 @@ internal static class CliCommands
                     Thread.Sleep(500);
                 }
 
+                if (EmergencyTriggered)
+                {
+                    // 急停已写 NORMAL：不再做「固件自动回落」观察——读数会被钩子写入污染，
+                    // 不能宣称回落已验证（README 约束）。
+                    Console.WriteLine(
+                        "emergency-triggered: 急停已回写 NORMAL，跳过固件回落观察；" +
+                        "回落结果 notCovered（钩子写入与固件回落不可分）");
+                    return NotCoveredExitCode;
+                }
+
                 // 观察期保留急停钩子：正常完成时钩子不触发，读数不受污染；一旦 Ctrl+C/ProcessExit
-                // 触发，急停写 NORMAL 是必要的安全兜底——Program.cs 的 CancelKeyPress 不设
-                // e.Cancel = true，进程会直接终止、finally 不执行；若此时钩子已摘，FAST 将遗留。
+                // 触发，急停写 NORMAL 并置 EmergencyTriggered，上一分支已提前退出。
                 // 摘钩只在 finally 做，正常路径的「固件自动回落」读数在钩子未触发时采集。
                 Console.WriteLine("续保已停止，轮询等待固件自动回落 NORMAL(133)，上限 30s…");
                 var fallbackStart = DateTime.UtcNow;
@@ -251,7 +277,7 @@ internal static class CliCommands
 
                 var end = DateTime.UtcNow + TimeSpan.FromSeconds(seconds);
                 var nextRead = DateTime.UtcNow.AddSeconds(5);
-                while (DateTime.UtcNow < end)
+                while (DateTime.UtcNow < end && !EmergencyTriggered)
                 {
                     controller.Tick();
                     if (DateTime.UtcNow >= nextRead)
