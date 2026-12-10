@@ -116,49 +116,9 @@ internal static class StartupTaskHelper
             return null;
         }
 
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = schtasksPath,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        foreach (var argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        try
-        {
-            using var process = Process.Start(startInfo);
-            if (process is null)
-            {
-                return null;
-            }
-
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(SchtasksTimeoutMilliseconds))
-            {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch
-                {
-                    // 已退出/无法终止时忽略。
-                }
-
-                return null;
-            }
-
-            return (process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
-        }
-        catch
-        {
-            return null;
-        }
+        // 启动、退出与 stdout/stderr 读取统一由限时执行器约束（10s 预算），
+        // 不在此处裸读管道。
+        return BoundedProcessRunner.Run(schtasksPath, arguments, SchtasksTimeoutMilliseconds);
     }
 
     private static string DescribeFailure(string prefix, (int ExitCode, string StdOut, string StdErr)? result)
