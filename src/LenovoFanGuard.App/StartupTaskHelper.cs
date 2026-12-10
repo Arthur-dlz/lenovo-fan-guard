@@ -37,7 +37,15 @@ internal static class StartupTaskHelper
         }
 
         var userId = WindowsIdentity.GetCurrent().Name;
-        var tempPath = Path.GetTempFileName();
+        // 暂存文件必须落在仅 SYSTEM/Administrators 可改的收紧目录（非 %TEMP%）：
+        // %TEMP% 同用户 Medium IL 可写/可 unlink 替换，写入到 schtasks /XML 读取之间的
+        // TOCTOU 窗口会把 <Command> 篡改成任意程序并以 HighestAvailable 持久化。
+        var tempPath = SecureStagingFile.TryCreate("autostart");
+        if (tempPath is null)
+        {
+            return new StartupTaskResult(false, IsRegistered(), "无法创建收紧 ACL 的暂存文件，未注册自启任务。");
+        }
+
         try
         {
             // 计划任务 XML 用 UTF-16（带 BOM）+ encoding="UTF-16"，schtasks 按声明解析。
@@ -56,14 +64,7 @@ internal static class StartupTaskHelper
         }
         finally
         {
-            try
-            {
-                File.Delete(tempPath);
-            }
-            catch
-            {
-                // 临时文件清理失败不影响结果。
-            }
+            SecureStagingFile.TryDelete(tempPath);
         }
     }
 
