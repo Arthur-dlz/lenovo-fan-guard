@@ -32,15 +32,7 @@ public static class SecureStagingFile
     {
         try
         {
-            var root = StagingRoot;
-            var parent = Directory.GetParent(root);
-            if (parent is not null)
-            {
-                Directory.CreateDirectory(parent.FullName);
-                Harden(new DirectoryInfo(parent.FullName));
-            }
-
-            return TryCreateIn(root, prefix);
+            return TryCreateAt(StagingRoot, prefix);
         }
         catch
         {
@@ -49,32 +41,64 @@ public static class SecureStagingFile
     }
 
     /// <summary>
+    /// TryCreate 主体（供测试与 TryCreate 共用）：parent CreateDirectory + 收紧后，走 TryCreateIn。
+    /// parent 若为 reparse point（junction/symlink）直接拒绝——防 Medium IL 预建 junction
+    /// 把 ProgramData\LenovoFanGuard 指向可控目录。
+    /// </summary>
+    internal static string? TryCreateAt(string root, string prefix)
+    {
+        var parent = Directory.GetParent(root);
+        if (parent is not null)
+        {
+            Directory.CreateDirectory(parent.FullName);
+            if (IsReparsePoint(parent.FullName)) return null;
+            Harden(new DirectoryInfo(parent.FullName));
+        }
+
+        return TryCreateIn(root, prefix);
+    }
+
+    /// <summary>判定路径是否为 reparse point（junction/symlink 等）。</summary>
+    internal static bool IsReparsePoint(string path)
+        => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    /// <summary>
     /// 在 <paramref name="root"/> 下创建收紧 ACL 的暂存文件，返回完整路径；失败返回 null，不抛。
     /// 顺序：先收紧目录（清预置显式规则，防创建窗口内被 unlink/替换），再建空占位文件，
     /// 最后收紧文件；内容写入由调用方在收紧后进行（写前收紧）。
     /// </summary>
     public static string? TryCreateIn(string root, string prefix)
+        => TryCreateIn(root, prefix, Harden);
+
+    /// <summary>
+    /// TryCreateIn 主体（供测试注入 harden 委托）；公开入口委托真实 Harden，行为等价。
+    /// </summary>
+    internal static string? TryCreateIn(string root, string prefix, Action<FileSystemInfo> harden)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
 
+        string? path = null;
         try
         {
             Directory.CreateDirectory(root);
-            Harden(new DirectoryInfo(root));
+            if (IsReparsePoint(root)) return null;
+            harden(new DirectoryInfo(root));
 
             // 目录已收紧（仅 SYSTEM/Administrators 可写）：非 admin 调用方到此为止返回 null。
-            var path = Path.Combine(root, $"{prefix}-{Guid.NewGuid():N}.xml");
+            path = Path.Combine(root, $"{prefix}-{Guid.NewGuid():N}.xml");
             using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             {
             }
 
-            Harden(new FileInfo(path));
+            harden(new FileInfo(path));
 
             return path;
         }
         catch
         {
+            // Harden 在占位文件创建后失败时不能留占位泄漏；TryDelete 失败不抛。
+            if (path is not null) TryDelete(path);
             return null;
         }
     }
@@ -94,19 +118,44 @@ public static class SecureStagingFile
 
     private static void Harden(FileSystemInfo info)
     {
-        var security = info switch
-        {
-            FileInfo file => (FileSystemSecurity)file.GetAccessControl(),
-            DirectoryInfo directory => directory.GetAccessControl(),
-            _ => throw new ArgumentOutOfRangeException(nameof(info)),
-        };
+        // 阶段A：现行 DACL 收紧持久化（防创建窗口内被 unlink/替换）。
+        ApplyRestriction(info);
 
+        // 阶段B：重新读取→再收紧（清阶段间回填的攻击 ACE）→夺回 owner→持久化。
+        // 对象 owner 隐含 READ_CONTROL+WRITE_DAC，可绕过 DACL 把 FullControl ACE 加回、
+        // 恢复 DELETE_CHILD 的 unlink/替换窗口；必须夺回 owner 到 BUILTIN\Administrators
+        // （elevated 进程持 SeRestorePrivilege 可设他人 owner）。任一失败向上抛，
+        // 由调用方 catch 转 fail-safe null——owner 夺不回的路径绝不外发。
+        var security = ReadSecurity(info);
         RestrictToSystemAndAdministrators(
             security,
             info is DirectoryInfo
                 ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit
                 : InheritanceFlags.None);
+        security.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+        WriteSecurity(info, security);
+    }
 
+    private static void ApplyRestriction(FileSystemInfo info)
+    {
+        var security = ReadSecurity(info);
+        RestrictToSystemAndAdministrators(
+            security,
+            info is DirectoryInfo
+                ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit
+                : InheritanceFlags.None);
+        WriteSecurity(info, security);
+    }
+
+    private static FileSystemSecurity ReadSecurity(FileSystemInfo info) => info switch
+    {
+        FileInfo file => (FileSystemSecurity)file.GetAccessControl(),
+        DirectoryInfo directory => directory.GetAccessControl(),
+        _ => throw new ArgumentOutOfRangeException(nameof(info)),
+    };
+
+    private static void WriteSecurity(FileSystemInfo info, FileSystemSecurity security)
+    {
         switch (info)
         {
             case FileInfo file:
