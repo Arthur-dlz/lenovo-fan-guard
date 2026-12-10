@@ -219,16 +219,25 @@ internal static class CliCommands
                 }
 
                 // 观察期保留急停钩子：正常完成时钩子不触发，读数不受污染；一旦 Ctrl+C/ProcessExit
-                // 触发，急停写 NORMAL 并置 EmergencyTriggered，上一分支已提前退出。
-                // 摘钩只在 finally 做，正常路径的「固件自动回落」读数在钩子未触发时采集。
+                // 触发，急停写 NORMAL 并置 EmergencyTriggered——观察循环必须同样检查，
+                // 否则钩子写入被读成「固件自动回落」（假验证）。
                 Console.WriteLine("续保已停止，轮询等待固件自动回落 NORMAL(133)，上限 30s…");
                 var fallbackStart = DateTime.UtcNow;
                 var state = transport.ReadMaxCoolingState();
                 while (state != EnergyDrvProtocol.MaxCoolingStateNormal
-                       && DateTime.UtcNow - fallbackStart < TimeSpan.FromSeconds(30))
+                       && DateTime.UtcNow - fallbackStart < TimeSpan.FromSeconds(30)
+                       && !EmergencyTriggered)
                 {
                     Thread.Sleep(500);
                     state = transport.ReadMaxCoolingState();
+                }
+
+                if (EmergencyTriggered)
+                {
+                    Console.WriteLine(
+                        "emergency-triggered: 急停在固件回落观察期内触发，读数被钩子写入污染；" +
+                        "回落结果 notCovered（钩子写入与固件回落不可分）");
+                    return NotCoveredExitCode;
                 }
 
                 var fallbackElapsed = DateTime.UtcNow - fallbackStart;
@@ -297,7 +306,7 @@ internal static class CliCommands
                 ClearEmergencyRestore();
             }
 
-            return 0;
+            return EmergencyTriggered ? NotCoveredExitCode : 0;
         });
     }
 
@@ -490,7 +499,7 @@ internal static class CliCommands
     private static void TickFor(EnergyDrvFanController controller, TimeSpan duration)
     {
         var end = DateTime.UtcNow + duration;
-        while (DateTime.UtcNow < end)
+        while (DateTime.UtcNow < end && !EmergencyTriggered)
         {
             controller.Tick();
             Thread.Sleep(500);

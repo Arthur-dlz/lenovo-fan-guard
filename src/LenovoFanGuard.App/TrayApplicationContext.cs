@@ -284,11 +284,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         // 「上次失败」通道（成功后不清空），不能用 is null 判本次成功——catch 路径
         // 必先经 EnsureWrite 的 RecordWriteFailure，恒非空。
         var hardwareRestored = false;
+        var restoredLevel = FanLevel.EcAuto;
         try
         {
             if (_shutdown.TryRunHardwareWrite(() => _controller.SetLevel(FanLevel.DytcPerformance)))
             {
                 hardwareRestored = true;
+                restoredLevel = FanLevel.DytcPerformance;
             }
         }
         catch
@@ -297,6 +299,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             {
                 _controller.RestoreDefault();
                 hardwareRestored = _controller.CurrentLevel == FanLevel.EcAuto;
+                restoredLevel = FanLevel.EcAuto;
             }
             catch
             {
@@ -316,9 +319,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         TrySave();
         UpdateMenuState();
+        var levelName = restoredLevel == FanLevel.DytcPerformance
+            ? "自动温控（DYTC 性能档）"
+            : "EC 自主控制（NORMAL）";
         ShowBalloon(
             "强冷安全超时",
-            "强冷已满安全时限，已自动回落自动温控（DYTC 性能档）。如需继续强冷请重新选择 ForceMax。",
+            $"强冷已满安全时限，已回落至{levelName}。如需继续强冷请重新选择 ForceMax。",
             ToolTipIcon.Warning);
     }
 
@@ -411,11 +417,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         // 配置持久化与硬件档位不得分叉、虚报成功：RestoreDefault 失败不置 _telemetryFellBack、不 persist。
         // 用 CurrentLevel==EcAuto 判回落成功（LastWriteFailure 是粘性通道，catch 路径恒非空）。
+        // 文案区分实际落档：SetLevel 成功=DytcPerformance，RestoreDefault 兜底=EcAuto。
         var hardwareRestored = false;
+        var restoredLevel = FanLevel.EcAuto;
         try
         {
             _controller.SetLevel(FanLevel.DytcPerformance);
             hardwareRestored = true;
+            restoredLevel = FanLevel.DytcPerformance;
         }
         catch
         {
@@ -423,6 +432,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             {
                 _controller.RestoreDefault();
                 hardwareRestored = _controller.CurrentLevel == FanLevel.EcAuto;
+                restoredLevel = FanLevel.EcAuto;
             }
             catch
             {
@@ -439,7 +449,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _telemetryFellBack = true;
         TrySave();
         UpdateMenuState();
-        return "已回落安全策略（DYTC 性能档），请检查管理员权限或 LibreHardwareMonitor 可用性。";
+        var levelName = restoredLevel == FanLevel.DytcPerformance
+            ? "DYTC 性能档"
+            : "EC 自主控制（NORMAL）";
+        return $"已回落安全策略（{levelName}），请检查管理员权限或 LibreHardwareMonitor 可用性。";
     }
 
     private async Task TelemetryLoopAsync()
