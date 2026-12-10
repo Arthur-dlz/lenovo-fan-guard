@@ -33,6 +33,47 @@ public sealed class SecureStagingFileTests
     }
 
     [Fact]
+    public void TryCreateIn_ClearsPreexistingExplicitAces()
+    {
+        // 攻击链场景：Medium IL 用户凭 ProgramData 默认权预建目录并给自己留显式
+        // FullControl ACE（保留 DELETE_CHILD）——收紧必须清掉显式规则，否则
+        // 「写入→schtasks /XML 读取」窗口仍可 unlink/同名替换暂存 XML（TOCTOU 提权）。
+        var root = Path.Combine(Path.GetTempPath(), "sfs-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var directoryInfo = new DirectoryInfo(root);
+        var originalAcl = directoryInfo.GetAccessControl();
+        try
+        {
+            // 预置「攻击者」显式 ACE（以当前用户模拟）。
+            var tampered = directoryInfo.GetAccessControl();
+            tampered.AddAccessRule(new FileSystemAccessRule(
+                WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            directoryInfo.SetAccessControl(tampered);
+
+            SecureStagingFile.TryCreateIn(root, "test");
+
+            // 无论调用方权限如何：目录收紧后不得残留任何显式攻击 ACE。
+            AssertHardened(directoryInfo.GetAccessControl());
+        }
+        finally
+        {
+            directoryInfo.SetAccessControl(originalAcl);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch
+            {
+                // 清理失败不影响断言结果。
+            }
+        }
+    }
+
+    [Fact]
     public void TryCreateIn_HardensAclAndBlocksFurtherWrites()
     {
         // 自建可写根做试验田：收紧后仅 SYSTEM/Administrators 可改（测试进程自身也被拒），
@@ -44,26 +85,29 @@ public sealed class SecureStagingFileTests
         try
         {
             var path = SecureStagingFile.TryCreateIn(root, "test");
-            Assert.NotNull(path);
+            var isAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent())
+                .IsInRole(WindowsBuiltInRole.Administrator);
 
-            // 收紧目录后测试进程无列目录权（FileInfo.Exists 会静默 false，属信息隐藏而非缺陷）；
-            // 存在性由 GetAccessControl 隐含验证：文件不存在会抛 FileNotFoundException。
-            var fileInfo = new FileInfo(path!);
-            AssertHardened(fileInfo.GetAccessControl());
-            AssertHardened(directoryInfo.GetAccessControl());
-
-            // 写入行为依运行者令牌而定，双向锁「仅 SYSTEM/Administrators 可改」语义：
-            // 非提权（UAC 过滤令牌，Administrators 为 deny-only）→ 精确 UnauthorizedAccessException；
-            // 提权 admin（CI windows-latest runner 常态，令牌含 BuiltinAdministratorsSid，
-            // 恰在 DACL 允许列）→ 按 DACL 放行，写入成功才是预期。
-            if (new WindowsPrincipal(WindowsIdentity.GetCurrent())
-                    .IsInRole(WindowsBuiltInRole.Administrator))
+            if (isAdmin)
             {
+                Assert.NotNull(path);
+
+                // 收紧目录后测试进程无列目录权（FileInfo.Exists 会静默 false，属信息隐藏而非缺陷）；
+                // 存在性由 GetAccessControl 隐含验证：文件不存在会抛 FileNotFoundException。
+                var fileInfo = new FileInfo(path!);
+                AssertHardened(fileInfo.GetAccessControl());
+                AssertHardened(directoryInfo.GetAccessControl());
+
+                // 提权 admin（CI windows-latest runner 常态，令牌含 BuiltinAdministratorsSid，
+                // 恰在 DACL 允许列）→ 按 DACL 放行，写入成功才是预期。
                 File.WriteAllText(path!, "allowed-for-administrators");
             }
             else
             {
-                Assert.Throws<UnauthorizedAccessException>(() => File.WriteAllText(path!, "tamper"));
+                // 目录收紧先于文件创建：非 admin 调用方在收紧后的目录建不了文件，
+                // 必须 fail-safe 返回 null 不抛（App 恒 admin，功能不受影响）。
+                Assert.Null(path);
+                AssertHardened(directoryInfo.GetAccessControl());
             }
         }
         finally

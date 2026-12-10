@@ -10,7 +10,10 @@ namespace LenovoFanGuard.Core.Startup;
 /// 可改的专属目录（ProgramData\LenovoFanGuard\Staging），闭合 %TEMP% 的 TOCTOU 窗口——
 /// 同用户 Medium IL 对 %TEMP% 既有写权、也可凭目录 DELETE_CHILD unlink 同名替换，
 /// 只收紧文件 ACL 挡不住替换；故位置必须离开 %TEMP%，且目录/文件 DACL 均关闭继承、
-/// 仅保留 SYSTEM 与 Administrators。调用方写入内容必须发生在本类收紧 ACL 之后（写前收紧）。
+/// 清除全部预置显式规则（防预建目录留攻击 ACE）、仅保留 SYSTEM 与 Administrators。
+/// 目录收紧必须先于文件创建（防创建窗口内被 unlink/替换），调用方写入内容必须发生在
+/// 收紧之后（写前收紧）；调用方需具备收紧后目录的写权限（App 恒 admin 满足，
+/// 非 admin 调用方 fail-safe 返回 null）。
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class SecureStagingFile
@@ -21,13 +24,34 @@ public static class SecureStagingFile
         "LenovoFanGuard",
         "Staging");
 
-    /// <summary>在固定暂存根下创建收紧 ACL 的暂存文件，返回完整路径；失败返回 null，不抛。</summary>
-    public static string? TryCreate(string prefix) => TryCreateIn(StagingRoot, prefix);
+    /// <summary>
+    /// 在固定暂存根下创建收紧 ACL 的暂存文件，返回完整路径；失败返回 null，不抛。
+    /// 先收紧 LenovoFanGuard 父目录（防攻击者预建/替换 Staging 目录本身），再走 TryCreateIn。
+    /// </summary>
+    public static string? TryCreate(string prefix)
+    {
+        try
+        {
+            var root = StagingRoot;
+            var parent = Directory.GetParent(root);
+            if (parent is not null)
+            {
+                Directory.CreateDirectory(parent.FullName);
+                Harden(new DirectoryInfo(parent.FullName));
+            }
+
+            return TryCreateIn(root, prefix);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// 在 <paramref name="root"/> 下创建收紧 ACL 的暂存文件，返回完整路径；失败返回 null，不抛。
-    /// 顺序：先建空占位文件，再收紧文件与目录 DACL——收紧后的目录对非 SYSTEM/Administrators
-    /// 主体不可写，顺序不能反；占位文件尚无内容，篡改无意义，真正的内容写入发生在收紧之后。
+    /// 顺序：先收紧目录（清预置显式规则，防创建窗口内被 unlink/替换），再建空占位文件，
+    /// 最后收紧文件；内容写入由调用方在收紧后进行（写前收紧）。
     /// </summary>
     public static string? TryCreateIn(string root, string prefix)
     {
@@ -37,23 +61,15 @@ public static class SecureStagingFile
         try
         {
             Directory.CreateDirectory(root);
+            Harden(new DirectoryInfo(root));
 
+            // 目录已收紧（仅 SYSTEM/Administrators 可写）：非 admin 调用方到此为止返回 null。
             var path = Path.Combine(root, $"{prefix}-{Guid.NewGuid():N}.xml");
             using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             {
             }
 
-            var fileInfo = new FileInfo(path);
-            var fileSecurity = fileInfo.GetAccessControl();
-            RestrictToSystemAndAdministrators(fileSecurity, InheritanceFlags.None);
-            fileInfo.SetAccessControl(fileSecurity);
-
-            var directoryInfo = new DirectoryInfo(root);
-            var directorySecurity = directoryInfo.GetAccessControl();
-            RestrictToSystemAndAdministrators(
-                directorySecurity,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
-            directoryInfo.SetAccessControl(directorySecurity);
+            Harden(new FileInfo(path));
 
             return path;
         }
@@ -76,11 +92,49 @@ public static class SecureStagingFile
         }
     }
 
+    private static void Harden(FileSystemInfo info)
+    {
+        var security = info switch
+        {
+            FileInfo file => (FileSystemSecurity)file.GetAccessControl(),
+            DirectoryInfo directory => directory.GetAccessControl(),
+            _ => throw new ArgumentOutOfRangeException(nameof(info)),
+        };
+
+        RestrictToSystemAndAdministrators(
+            security,
+            info is DirectoryInfo
+                ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit
+                : InheritanceFlags.None);
+
+        switch (info)
+        {
+            case FileInfo file:
+                file.SetAccessControl((FileSecurity)security);
+                break;
+            case DirectoryInfo directory:
+                directory.SetAccessControl((DirectorySecurity)security);
+                break;
+        }
+    }
+
     private static void RestrictToSystemAndAdministrators(
         FileSystemSecurity security,
         InheritanceFlags inheritFlags)
     {
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+        // 清掉全部已存在的显式规则：SetAccessRuleProtection 只剥继承 ACE，
+        // 预建目录里攻击者留的显式 FullControl（持 DELETE_CHILD）会保留下来，
+        // 「写入→schtasks /XML 读取」窗口仍可 unlink/同名替换暂存文件。
+        var existing = security
+            .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>()
+            .ToList();
+        foreach (var rule in existing)
+        {
+            security.RemoveAccessRuleSpecific(rule);
+        }
 
         foreach (var sid in new[]
         {
