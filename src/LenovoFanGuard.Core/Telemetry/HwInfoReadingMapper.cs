@@ -4,8 +4,10 @@ namespace LenovoFanGuard.Core.Telemetry;
 
 /// <summary>
 /// HWiNFO 读数 → 统一快照语义映射（纯函数）。标签取 LabelUser（非空）否则 LabelOrig；
-/// 对应传感器缺失的字段留 null（UI 显示 n/a），禁止瞎映射；NaN/±∞ 与
-/// <see cref="TelemetrySnapshot.EffectiveTemperatureCelsius"/> 同口径过滤；
+/// 只映射 CPU 传感器名下的读数（HWiNFO 返回全传感器，LHM 路径靠 HardwareType.Cpu 过滤——
+/// 非 CPU「…Package」经 ??= 先到先得会锁低温漏触发，GPU「Core/Package Power/Throttling」
+/// 确定性污染对应字段）；对应传感器缺失的字段留 null（UI 显示 n/a），禁止瞎映射；
+/// NaN/±∞ 与 <see cref="TelemetrySnapshot.EffectiveTemperatureCelsius"/> 同口径过滤；
 /// 四项（Package 温度/MaxCore/功耗/占用）全 miss 返回 null——对齐 LHM
 /// 「全未映射→不出全 null 快照」契约，让降级链路继续往下走。
 /// </summary>
@@ -13,9 +15,11 @@ public static class HwInfoReadingMapper
 {
     /// <summary>语义映射；无可映射读数返回 null。</summary>
     public static TelemetrySnapshot? TryMap(
+        IReadOnlyList<HwInfoSensorElement> sensors,
         IReadOnlyList<HwInfoReadingElement> readings,
         TelemetrySource source)
     {
+        ArgumentNullException.ThrowIfNull(sensors);
         ArgumentNullException.ThrowIfNull(readings);
 
         double? packageTemperature = null;
@@ -29,6 +33,11 @@ public static class HwInfoReadingMapper
         {
             // NaN/±∞ 首读数不得既入库又挡掉后续有效读数（与 LHM provider continue 同口径）。
             if (!double.IsFinite(reading.Value))
+            {
+                continue;
+            }
+
+            if (!IsCpuSensor(sensors, reading.SensorIndex))
             {
                 continue;
             }
@@ -100,6 +109,22 @@ public static class HwInfoReadingMapper
     /// <summary>LabelUser（NUL 截断后）非空否则 LabelOrig。</summary>
     private static string EffectiveLabel(HwInfoReadingElement reading)
         => reading.LabelUser.Length > 0 ? reading.LabelUser : reading.LabelOrig;
+
+    /// <summary>
+    /// CPU 传感器过滤：按传感器名（NameUser 非空否则 NameOrig）含 CPU 判定；
+    /// SensorIndex 越界（损坏数据）保守丢弃——宁可漏读走降级兜底，不得错读污染触发输入。
+    /// </summary>
+    private static bool IsCpuSensor(IReadOnlyList<HwInfoSensorElement> sensors, uint sensorIndex)
+    {
+        if (sensorIndex >= (uint)sensors.Count)
+        {
+            return false;
+        }
+
+        var sensor = sensors[(int)sensorIndex];
+        var name = sensor.NameUser.Length > 0 ? sensor.NameUser : sensor.NameOrig;
+        return ContainsLabel(name, "CPU");
+    }
 
     /// <summary>
     /// 标签包含判定（OrdinalIgnoreCase）。标签经解析器 Latin1 无损解码，HWiNFO 写中文标签时

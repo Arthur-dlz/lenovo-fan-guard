@@ -126,7 +126,10 @@ public sealed class TelemetryFallbackChainTests
             readings.Add(new HwInfoBlockBuilder.ReadingSpec(7, 0, 2, "CPU Total", "Total", "%", u));
         }
 
-        return HwInfoBlockBuilder.Build(pollTime: pollTime, readings: readings);
+        return HwInfoBlockBuilder.Build(
+            pollTime: pollTime,
+            sensors: new[] { new HwInfoBlockBuilder.SensorSpec(11, 0, "CPU [#0]: Intel", "CPU") },
+            readings: readings);
     }
 
     private static HwInfoTelemetryProvider HwInfoProvider(byte[]? bytes)

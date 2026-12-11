@@ -78,7 +78,8 @@ public sealed class HwInfoTelemetryProvider : ITelemetryProvider, IDisposable
                 }
 
                 // 语义映射全 miss → false 不出全 null 快照（对齐 LibreHardwareTelemetryProvider 契约）。
-                var mapped = HwInfoReadingMapper.TryMap(data.Readings, TelemetrySource.HwInfo);
+                // 传入 Sensors：映射按传感器名含 CPU 过滤，防 GPU/主板读数污染温度/功耗/降频。
+                var mapped = HwInfoReadingMapper.TryMap(data.Sensors, data.Readings, TelemetrySource.HwInfo);
                 if (mapped is null)
                 {
                     return Fail("语义映射全 miss（无 Package/Core/Total 等命中）");

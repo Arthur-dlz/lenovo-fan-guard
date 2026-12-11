@@ -24,6 +24,43 @@ public sealed class HwInfoReadingMapperTests
     private static string GbkMojibake(params byte[] gbkBytes)
         => Encoding.Latin1.GetString(gbkBytes);
 
+    /// <summary>默认 CPU 传感器上下文（NameUser 空走 NameOrig，覆盖回落口径）。</summary>
+    private static readonly HwInfoSensorElement[] CpuSensors =
+        { new(11, 0, "CPU [#0]: Intel Core", string.Empty) };
+
+    [Fact]
+    public void TryMap_NonCpuSensorReadings_AreExcluded()
+    {
+        // 只映射 CPU 传感器名下读数（评审必修）：非 CPU「…Package」先到先得会锁低温漏触发。
+        var sensors = new[]
+        {
+            new HwInfoSensorElement(21, 0, "GPU [#0]: NVIDIA GeForce", "GPU"),
+            new HwInfoSensorElement(11, 0, "CPU [#0]: Intel Core", "CPU"),
+        };
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "GPU Package", "GPU Package", 30.0) with { SensorIndex = 0 },
+            Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 55.0) with { SensorIndex = 1 },
+        };
+
+        var snapshot = HwInfoReadingMapper.TryMap(sensors, readings, TelemetrySource.HwInfo);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(55.0, snapshot!.CpuPackageTemperatureCelsius);
+    }
+
+    [Fact]
+    public void TryMap_OutOfRangeSensorIndex_IsSkipped()
+    {
+        // SensorIndex 越界（损坏数据）保守丢弃：宁可漏读走降级兜底，不得错读。
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 55.0) with { SensorIndex = 9 },
+        };
+
+        Assert.Null(HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo));
+    }
+
     [Fact]
     public void TryMap_MapsPackageTemperature_Power_Usage_AndThrottling()
     {
@@ -37,7 +74,7 @@ public sealed class HwInfoReadingMapperTests
             Reading(HwInfoReadingType.Usage, "Core Thermal Throttling", "Throttling", 1.0),
         };
 
-        var snapshot = HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo);
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
 
         Assert.NotNull(snapshot);
         Assert.Equal(71.5, snapshot!.CpuPackageTemperatureCelsius);
@@ -54,12 +91,14 @@ public sealed class HwInfoReadingMapperTests
         // Temp 且含 Package/封装；Usage 且含 Total/总。UTF-8/GBK 解码残留都必须命中。
         // GBK 字节以 CP936 实测为准：封装=B7E2 D7B0、总=D7DC（严禁拍脑袋写码位）。
         var utf8 = HwInfoReadingMapper.TryMap(
+            CpuSensors,
             new[] { Reading(HwInfoReadingType.Temp, "CPU Package", Utf8Mojibake("封装"), 60.0) },
             TelemetrySource.HwInfo);
         Assert.NotNull(utf8);
         Assert.Equal(60.0, utf8!.CpuPackageTemperatureCelsius);
 
         var gbk = HwInfoReadingMapper.TryMap(
+            CpuSensors,
             new[]
             {
                 Reading(HwInfoReadingType.Temp, "CPU Package", GbkMojibake(0xB7, 0xE2, 0xD7, 0xB0), 61.0),
@@ -81,7 +120,7 @@ public sealed class HwInfoReadingMapperTests
             Reading(HwInfoReadingType.Temp, "CPU Core #1", "Core #1", 99.0),
         };
 
-        var snapshot = HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo);
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
 
         Assert.NotNull(snapshot);
         // Core Max 传感器优先（与 LibreHardwareTelemetryProvider 同口径）。
@@ -99,7 +138,7 @@ public sealed class HwInfoReadingMapperTests
             Reading(HwInfoReadingType.Temp, "Core Average", "Average", 98.0),
         };
 
-        var snapshot = HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo);
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
 
         Assert.NotNull(snapshot);
         Assert.Equal(75.5, snapshot!.MaxCoreTemperatureCelsius);
@@ -109,11 +148,13 @@ public sealed class HwInfoReadingMapperTests
     public void TryMap_ThrottlingOnlyWhenValuePositive()
     {
         var zero = HwInfoReadingMapper.TryMap(
+            CpuSensors,
             new[] { Reading(HwInfoReadingType.Usage, "Core Thermal Throttling", "Throttling", 0.0) },
             TelemetrySource.HwInfo);
         Assert.Null(zero); // 四项全 miss → null（全未映射契约）。
 
         var positive = HwInfoReadingMapper.TryMap(
+            CpuSensors,
             new[]
             {
                 Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 55.0),
@@ -124,6 +165,7 @@ public sealed class HwInfoReadingMapperTests
         Assert.True(positive!.IsThermalThrottling);
 
         var negative = HwInfoReadingMapper.TryMap(
+            CpuSensors,
             new[]
             {
                 Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 55.0),
@@ -146,7 +188,7 @@ public sealed class HwInfoReadingMapperTests
             Reading(HwInfoReadingType.Clock, "Core Clocks", "Clocks", 4000.0),
         };
 
-        Assert.Null(HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo));
+        Assert.Null(HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo));
     }
 
     [Theory]
@@ -164,7 +206,7 @@ public sealed class HwInfoReadingMapperTests
             Reading(HwInfoReadingType.Temp, "CPU Core #0", "Core #0", badValue),
         };
 
-        var snapshot = HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo);
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
 
         Assert.NotNull(snapshot);
         Assert.Equal(61.0, snapshot!.CpuPackageTemperatureCelsius);
@@ -180,7 +222,7 @@ public sealed class HwInfoReadingMapperTests
             Reading(HwInfoReadingType.Temp, "CPU Package", string.Empty, 64.0, unit: string.Empty),
         };
 
-        var snapshot = HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo);
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
 
         Assert.NotNull(snapshot);
         Assert.Equal(64.0, snapshot!.CpuPackageTemperatureCelsius);
@@ -191,6 +233,7 @@ public sealed class HwInfoReadingMapperTests
     {
         // 只有温度：功耗/占用留 null 禁瞎映射。
         var snapshot = HwInfoReadingMapper.TryMap(
+            CpuSensors,
             new[] { Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 50.0) },
             TelemetrySource.HwInfo);
 
