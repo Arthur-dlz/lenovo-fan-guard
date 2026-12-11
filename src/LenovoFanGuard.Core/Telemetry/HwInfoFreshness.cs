@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace LenovoFanGuard.Core.Telemetry;
 
 /// <summary>
-/// HWiNFO 停更判定（纯逻辑 + 跨轮状态，12h 停更防冻结）。
+/// HWiNFO 停更判定（纯逻辑 + 跨轮状态，停更阈值 60s 防冻结——冻结旧值严禁参与强冷触发）。
 ///
 /// 语义取证（t14f 必修-2①，2026-12-12 调度席）：开源参考实现
 /// Seraksab/Hwinfo.SharedMemory.Net（GitHub）明示 poll_time 为 Unix epoch UTC 秒

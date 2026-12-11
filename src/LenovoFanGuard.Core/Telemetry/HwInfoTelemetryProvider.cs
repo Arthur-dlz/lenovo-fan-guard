@@ -7,7 +7,7 @@ namespace LenovoFanGuard.Core.Telemetry;
 /// HWiNFO 共享内存遥测（第二档真实温度源）：LHM 给不出有限温度时按三级降级链启用。
 /// 共享内存不存在/HWiNFO 未运行/停更/解析失败 → TryRead 立即 false 走兜底，不抛异常；
 /// 单次 TryRead 有界完成（内存映射无网络/磁盘 IO，禁止 sleep 轮询等 HWiNFO 出现）。
-/// 12h 停更防冻结见 <see cref="HwInfoFreshness"/>：冻结旧值严禁当新鲜温度参与强冷触发。
+/// 停更防冻结（阈值 60s）见 <see cref="HwInfoFreshness"/>：冻结旧值严禁当新鲜温度参与强冷触发。
 /// </summary>
 public sealed class HwInfoTelemetryProvider : ITelemetryProvider, IDisposable
 {
@@ -18,7 +18,7 @@ public sealed class HwInfoTelemetryProvider : ITelemetryProvider, IDisposable
 
     private bool _disposed;
 
-    /// <summary>最近一次失败原因（诊断留痕；成功不清除，供 UI『传感器状态』/诊断查证）。</summary>
+    /// <summary>最近一次失败原因（诊断留痕；成功不清除，供 Trace 日志/诊断查证）。</summary>
     public string? LastError { get; private set; }
 
     public HwInfoTelemetryProvider()
