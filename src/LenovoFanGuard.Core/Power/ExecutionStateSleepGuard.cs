@@ -2,10 +2,11 @@ namespace LenovoFanGuard.Core.Power;
 
 /// <summary>
 /// 基于 <c>SetThreadExecutionState</c> 的挂机护航实现（阻断 S0 的 Event 506）。
-/// 该 API 是线程级状态：首次 <see cref="Enable"/>、<see cref="Disable"/> 或
-/// <see cref="Dispose"/> 的线程被记为 owner，之后在其它线程调用会抛
-/// <see cref="InvalidOperationException"/>，避免线程级状态被跨线程覆盖。
-/// 请始终在同一长期存活线程（通常是 UI 线程）使用。
+/// 该 API 是线程级状态：首次 <see cref="Enable"/> 或 <see cref="Disable"/> 的线程被记为
+/// owner，之后在其它线程调用会抛 <see cref="InvalidOperationException"/>，避免线程级状态
+/// 被跨线程覆盖。<see cref="Dispose"/> 跨线程调用<b>不抛</b>（IDisposable 契约优先），
+/// 只跳过线程级覆盖，由 OS 进程退出兜底清理（见 Dispose 注释）。
+/// 请始终在同一长期存活线程（通常是 UI 线程）使用 Enable/Disable。
 /// </summary>
 public sealed class ExecutionStateSleepGuard : ISleepGuard
 {

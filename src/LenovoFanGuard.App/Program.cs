@@ -3,13 +3,15 @@ using LenovoFanGuard.Core.Hardware;
 namespace LenovoFanGuard.App;
 
 /// <summary>
-/// 进程入口：单实例互斥（Local\ 命名，含 abandoned 接管）→ 全局异常兜底 →
+/// 进程入口：单实例互斥（Global\ 命名——EnergyDrv/DYTC 是整机硬件，Local\ 只在当前
+/// 登录会话内唯一，控制台+RDP/快速用户切换可各起一实例并同时写风扇档位互相覆盖；
+/// Global\ 跨会话互斥堵住该缺口。含 abandoned 接管）→ 全局异常兜底 →
 /// 托盘消息循环。任何异常退出路径都先 best-effort 写强冷 NORMAL(0)，再提示/退出。
 /// UAC 由 app.manifest 的 requireAdministrator 声明（每次启动会弹 UAC）。
 /// </summary>
 internal static class Program
 {
-    private const string SingleInstanceMutexName = @"Local\LenovoFanGuard.SingleInstance";
+    private const string SingleInstanceMutexName = @"Global\LenovoFanGuard.SingleInstance";
 
     [STAThread]
     private static void Main()

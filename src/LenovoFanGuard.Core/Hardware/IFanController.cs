@@ -54,7 +54,8 @@ public interface IFanController : IDisposable
     /// DYTC 满 30s 重发 SET、到达强冷安全时限强制回落。安全时限回落由实现内独立看门狗
     /// 兜底（挂钟到点即回落，不依赖本方法被调用；Tick 线程挂死不得永久 100% 强冷），
     /// 但 8.95s/30s 续保仍需本方法驱动——不调用本方法强冷不续保、DYTC 不续发。
-    /// 最大 tick 间隔不得超过安全超时（默认 3h）；实现续保走 EnsureWrite，
+    /// 最大 tick 间隔不得超过续保间隔量级（秒级）；安全超时（默认 3h）是回落兜底时限
+    /// 不是驱动间隔——按 3h 驱动会断 8.95s/30s 续保致强冷失效。实现续保走 EnsureWrite，
     /// 写失败抛 <see cref="System.ComponentModel.Win32Exception"/>，
     /// 调用方需按「写失败即档位未生效」处理。
     /// </summary>
