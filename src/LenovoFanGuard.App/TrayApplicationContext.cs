@@ -24,7 +24,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ThermalPolicyConfig _config;
     private readonly EnergyDrvTransport _transport;
     private readonly LibreHardwareTelemetryProvider _lhm;
-    private readonly FallbackTelemetryProvider _telemetry;
+    private readonly HwInfoTelemetryProvider _hwinfo;
+    private readonly CpuUsageEnrichingProvider _telemetry;
     private readonly ExecutionStateSleepGuard _sleepGuard;
     private readonly AutoThermalPolicy _policy;
     private NotifyIcon _notifyIcon = null!;
@@ -81,7 +82,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _controllerTransport = new FixedInitialDytcTransport(_transport, _initialDytcMode);
         _controller = new EnergyDrvFanController(_controllerTransport, maxCoolingSafetyTimeout: _config.ForceMaxTimeout);
         _lhm = new LibreHardwareTelemetryProvider();
-        _telemetry = new FallbackTelemetryProvider(_lhm, new SystemTimesTelemetryProvider());
+        _hwinfo = new HwInfoTelemetryProvider();
+        // 三级降级链：LHM 有限温度 → HWiNFO 共享内存（Source=HwInfo）→ SystemTimes 兜底；
+        // 占用率由 enricher 独立补齐（只补 null 不救败，连续失败判定不受影响）。
+        _telemetry = new CpuUsageEnrichingProvider(new FallbackTelemetryProvider(
+            _lhm,
+            new FallbackTelemetryProvider(_hwinfo, new SystemTimesTelemetryProvider())));
         _sleepGuard = new ExecutionStateSleepGuard();
         _policy = new AutoThermalPolicy(_config);
 
@@ -849,7 +855,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _config.ForceMaxTimeout,
             telemetryFailing,
             _telemetryFellBack,
-            _timeoutNotified);
+            _timeoutNotified,
+            _lhm.LastError);
     }
 
     /// <summary>
@@ -1133,6 +1140,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
             try
             {
                 _lhm.Dispose();
+            }
+            catch
+            {
+                // best-effort。
+            }
+
+            try
+            {
+                _hwinfo.Dispose();
             }
             catch
             {

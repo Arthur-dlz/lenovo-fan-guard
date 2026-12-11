@@ -11,6 +11,9 @@ public enum TelemetrySource
 
     /// <summary>GetSystemTimes CPU 占用率降级路径（无管理员时的兜底触发）。</summary>
     SystemTimesFallback = 2,
+
+    /// <summary>HWiNFO 共享内存（Global\HWiNFO_SENS_SM2）：LHM 不可用时的第二档真实温度/功耗/占用源。</summary>
+    HwInfo = 3,
 }
 
 /// <summary>一次遥测快照（蓝图 §3.1 数据项）。</summary>

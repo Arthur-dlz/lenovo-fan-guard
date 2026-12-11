@@ -20,6 +20,8 @@ public sealed class LibreHardwareTelemetryProviderTests
 
         public bool Disposed { get; private set; }
 
+        public string? LastError { get; set; }
+
         public bool TryRead(out IReadOnlyList<LibreHardwareSensorReading> readings)
         {
             if (ExceptionToThrow is not null)

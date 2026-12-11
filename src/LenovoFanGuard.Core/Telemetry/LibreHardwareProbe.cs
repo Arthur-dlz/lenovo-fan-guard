@@ -11,9 +11,13 @@ public sealed class LibreHardwareProbe : ILibreHardwareProbe
 {
     /// <summary>TryRead 与 Dispose 竞态闸门：遥测 Task.Run 后台线程与退出 Dispose 不得踩已释放句柄。</summary>
     private readonly object _gate = new();
+    private readonly ProbeFailureRecorder _failures = new();
 
     private Computer? _computer;
     private bool _disposed;
+
+    /// <summary>最近一次失败的诊断留痕（D-1：构造/TryRead 的 catch 不再裸吞，可查）。</summary>
+    public string? LastError => _failures.LastError;
 
     public LibreHardwareProbe()
     {
@@ -22,8 +26,10 @@ public sealed class LibreHardwareProbe : ILibreHardwareProbe
             _computer = new Computer { IsCpuEnabled = true };
             _computer.Open();
         }
-        catch
+        catch (Exception ex)
         {
+            // D-1：记录失败原因（异常类型+消息+HRESULT/Win32 码）后仍降为不可用（失败即降级契约不变）。
+            _failures.Record(ex);
             _computer = null;
         }
     }
@@ -61,10 +67,11 @@ public sealed class LibreHardwareProbe : ILibreHardwareProbe
                 readings = list;
                 return list.Count > 0;
             }
-            catch
+            catch (Exception ex)
             {
+                // D-1：失败被记录且返回 false（失败即降级），不再裸吞。
                 readings = Array.Empty<LibreHardwareSensorReading>();
-                return false;
+                return _failures.Record(ex);
             }
         }
     }

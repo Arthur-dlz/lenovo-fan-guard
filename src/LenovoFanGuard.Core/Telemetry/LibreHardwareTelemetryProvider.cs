@@ -22,6 +22,9 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
         _probe = probe;
     }
 
+    /// <summary>探针失败诊断留痕透传（D-1）：UI『传感器状态』尾注可查。</summary>
+    public string? LastError => _probe.LastError;
+
     public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
     {
         snapshot = null;

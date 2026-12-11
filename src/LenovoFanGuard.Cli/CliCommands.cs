@@ -120,7 +120,11 @@ internal static class CliCommands
         return Execute(() =>
         {
             using var lhm = new LibreHardwareTelemetryProvider();
-            var provider = new FallbackTelemetryProvider(lhm, new SystemTimesTelemetryProvider());
+            using var hwinfo = new HwInfoTelemetryProvider();
+            // 三级降级链（与 TrayApplicationContext 同构）：LHM → HWiNFO 共享内存 → SystemTimes 兜底。
+            var provider = new CpuUsageEnrichingProvider(new FallbackTelemetryProvider(
+                lhm,
+                new FallbackTelemetryProvider(hwinfo, new SystemTimesTelemetryProvider())));
             var anySuccess = false;
 
             for (var i = 0; i < samples; i++)

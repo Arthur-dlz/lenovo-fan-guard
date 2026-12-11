@@ -13,7 +13,8 @@ internal sealed record DashboardData(
     TimeSpan ForceMaxTimeout,
     bool TelemetryFailing,
     bool TelemetryFallenBack,
-    bool TimeoutNotified);
+    bool TimeoutNotified,
+    string? ProbeError);
 
 /// <summary>
 /// 仪表盘：左侧实时数据（封装温度/最高核心/功耗/占用/降频/档位/强冷剩余/来源），
@@ -55,7 +56,9 @@ internal sealed class DashboardForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(600, 560);
+        // notCovered（B-1 遮挡修复，纯 UI 排版，App 无测试工程）：默认 DPI 下阈值设置
+        // 5 行 + 状态行完整可见不被裁切，数据面板（上半）12 行全字段可见——待实机人工核验。
+        ClientSize = new Size(600, 620);
 
         var root = new TableLayoutPanel
         {
@@ -142,6 +145,8 @@ internal sealed class DashboardForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 3,
             Padding = new Padding(10),
+            // B-1：设置网格加 AutoScroll，矮 DPI/大字体下设置行+状态行整体可滚动，不裁切。
+            AutoScroll = true,
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110f));
@@ -179,7 +184,9 @@ internal sealed class DashboardForm : Form
         AddSettingRow(grid, "CPU 占用阈值（%）", _cpuThreshold,
             $"{ThermalPolicyConfigSanitizer.MinCpuThresholdPercent}–{ThermalPolicyConfigSanitizer.MaxCpuThresholdPercent}；无温度时按占用判断");
 
+        // B-1：状态行此前只 RowCount++ 未加 RowStyle，被 60/40 分栏裁切——补 AutoSize 行样式。
         var statusRow = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _saveStatus = new Label
         {
             Text = "尚未修改",
@@ -329,20 +336,17 @@ internal sealed class DashboardForm : Form
             SetValue("power", FormatWatts(snapshot.PackagePowerWatts));
             SetValue("usage", FormatPercent(snapshot.CpuUsagePercent));
             SetValue("throttling", snapshot.IsThermalThrottling ? "是" : "否");
-            SetValue("source", snapshot.Source.ToString());
+            SetValue("source", TelemetryStatusText.SourceDisplay(snapshot.Source));
         }
 
         SetValue("level", LevelText(data.Level));
         SetValue("mode", ModeText(data.Mode));
         SetValue("remaining", FormatRemaining(data.RemainingMaxCooling));
         SetValue("timeout", $"{data.ForceMaxTimeout.TotalHours:0} 小时");
-        SetValue("sensor", data.TelemetryFailing
-            ? data.TelemetryFallenBack
-                ? "连续失败（已回落 DYTC 性能档）"
-                : "连续失败（当前模式未切换档位）"
-            : HasOnlyNonFiniteTemperature(snapshot)
-                ? "读数异常（非有限值，按温度不可用处理）"
-                : "正常");
+        // C-1：假『正常』文案下沉 Core/TelemetryStatusText——温度不可用但占用率兜底可用
+        // 禁止显示『正常』；LHM 连续失败两分支既有文案一字不改（notCovered：纯 UI 排版不可测）。
+        SetValue("sensor", TelemetryStatusText.SensorStatus(
+            data.TelemetryFailing, data.TelemetryFallenBack, snapshot, data.ProbeError));
         SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
     }
 
@@ -377,17 +381,6 @@ internal sealed class DashboardForm : Form
 
     private static string FormatPercent(double? value)
         => value is { } percent && double.IsFinite(percent) ? $"{percent:0.0} %" : "n/a";
-
-    /// <summary>
-    /// 存在温度读数但全部被非有限值（NaN/±∞）过滤掉：展示层据此标注「读数异常」。
-    /// 复用 <see cref="TelemetrySnapshot.EffectiveTemperatureCelsius"/>，与策略层同源：
-    /// 单边有效时策略仍可用，只有全无效才算温度不可用。
-    /// </summary>
-    private static bool HasOnlyNonFiniteTemperature(TelemetrySnapshot? snapshot)
-        => snapshot is not null
-           && (snapshot.CpuPackageTemperatureCelsius is not null
-               || snapshot.MaxCoreTemperatureCelsius is not null)
-           && snapshot.EffectiveTemperatureCelsius is null;
 
     private static string LevelText(FanLevel level) => level switch
     {
