@@ -100,9 +100,15 @@ internal static class StartupTaskHelper
 
         // 用户可写目录（Downloads 便携解压）注册 HighestAvailable 自启构成提权缺口：
         // 中完整性用户可替换 exe，计划任务以管理员令牌执行。拒绝非管理员不可写目录。
-        if (IsDirectoryUserWritable(Path.GetDirectoryName(path)))
+        // t14 第二轮必修-2：只查 exe 立即目录不够——祖先目录留 DELETE/DELETE_CHILD 仍可换目录
+        // 重植恶意 exe 后由 HighestAvailable 拉起（提权 TOCTOU）。改查自身→祖先→卷根全链，
+        // 任一环可写即拒（UserWritableAcl.IsAncestryUserWritable，空路径/异常 fail-close）。
+        // notCovered：App 无测试工程，本接线无法自动化验证；谓词本体由 Core.Tests 覆盖。
+        if (UserWritableAcl.IsAncestryUserWritable(
+                Path.GetDirectoryName(path) ?? string.Empty,
+                IsDirectoryUserWritable))
         {
-            error = "可执行文件所在目录对普通用户可写（如 Downloads），拒绝注册自启任务；请先安装到 Program Files 等管理员目录。";
+            error = "可执行文件所在目录或其祖先目录对普通用户可写（如 Downloads），拒绝注册自启任务；请先安装到 Program Files 等管理员目录。";
             return null;
         }
 

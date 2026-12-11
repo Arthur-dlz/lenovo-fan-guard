@@ -297,4 +297,36 @@ public sealed class HwInfoSharedMemoryParserTests
     {
         Assert.False(HwInfoSharedMemoryParser.TryParse(new byte[256], out _));
     }
+
+    [Theory]
+    [InlineData(true)] // Sensor 段
+    [InlineData(false)] // Reading 段
+    public void TryParse_WithElementSizeTimesCountOverflow_ReturnsFalseWithoutThrowing(bool corruptSensorSection)
+    {
+        // 评审必修（t14 第二轮必修-1）：(long)elementSize*count 在 unchecked 下可回绕负值
+        // 绕过 IsRangeWithin（0xFFFFFFFF×0xFFFFFFFF → -8589934591），随后越界 Slice/负容量
+        // 抛异常，违背『越界一律安全返回 false』契约。修法：ulong 精确算式（最大乘积 < 2^64）。
+        var bytes = HwInfoBlockBuilder.Build(
+            pollTime: 1_800_000_000,
+            readings: new[] { Reading(1, "R0", "r0", 1.0) });
+
+        if (corruptSensorSection)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                bytes.AsSpan(HwInfoSharedMemoryLayout.HeaderSensorSizeOfElementOffset), 0xFFFFFFFF);
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                bytes.AsSpan(HwInfoSharedMemoryLayout.HeaderSensorNumElementsOffset), 0xFFFFFFFF);
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                bytes.AsSpan(HwInfoSharedMemoryLayout.HeaderReadingSizeOfElementOffset), 0xFFFFFFFF);
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                bytes.AsSpan(HwInfoSharedMemoryLayout.HeaderReadingNumElementsOffset), 0xFFFFFFFF);
+        }
+
+        var exception = Record.Exception(() =>
+            Assert.False(HwInfoSharedMemoryParser.TryParse(bytes, out var data)));
+        Assert.Null(exception); // 越界一律安全返回 false，不抛。
+    }
 }

@@ -55,6 +55,17 @@ public static class UserWritableAcl
     {
         ArgumentNullException.ThrowIfNull(acl);
 
+        // t14 第二轮必修-4：NULL DACL（无 DACL）= 全员完全控制，必须判可写（拒注册）。
+        // 以原始描述符判别，不依赖 GetAccessRules 的运行时合成规则（不同运行时可返回空
+        // 规则集→误判不可写→提权自启 security fail-open）。空 DACL（DiscretionaryAclPresent
+        // 且 0 条 ACE）不在此列：无人有权限，继续走属主/规则扫描（保持不可写口径）。
+        var raw = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+        if ((raw.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0
+            || raw.DiscretionaryAcl is null)
+        {
+            return true;
+        }
+
         var writableSids = new List<SecurityIdentifier>
         {
             new(WellKnownSidType.WorldSid, null),
@@ -97,6 +108,53 @@ public static class UserWritableAcl
             {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 目录至卷根祖先链可写判定（t14 第二轮必修-2）：exe 立即目录收紧但祖先目录留
+    /// DELETE/DELETE_CHILD 仍可换目录重植恶意 exe 后由 HighestAvailable 拉起（提权 TOCTOU）。
+    /// 自身→祖先→卷根逐环由 <paramref name="isDirectoryUserWritable"/> 判定，任一环可写即 true；
+    /// 空路径/路径不可解析/取数抛按可写 fail-close（与调用方 fail-safe 同口径）。
+    /// </summary>
+    public static bool IsAncestryUserWritable(
+        string directory,
+        Func<string, bool> isDirectoryUserWritable)
+    {
+        ArgumentNullException.ThrowIfNull(isDirectoryUserWritable);
+
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            return true;
+        }
+
+        DirectoryInfo? current;
+        try
+        {
+            current = new DirectoryInfo(Path.GetFullPath(directory));
+        }
+        catch
+        {
+            return true; // 路径不可解析 fail-close。
+        }
+
+        while (current is not null)
+        {
+            try
+            {
+                if (isDirectoryUserWritable(current.FullName))
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                return true; // 取数失败 fail-close。
+            }
+
+            current = current.Parent;
         }
 
         return false;

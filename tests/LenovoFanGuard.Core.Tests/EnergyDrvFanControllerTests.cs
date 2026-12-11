@@ -1056,4 +1056,34 @@ public sealed class EnergyDrvFanControllerTests
         Assert.Null(Record.Exception(() => setLevelTask.GetAwaiter().GetResult()));
         controller.Dispose();
     }
+
+    [Fact]
+    public void SetLevel_MaxCooling_EmergencyFallbackDuringHungWrite_DoesNotRegrantFreshTimeout()
+    {
+        // 评审必修（t14 第二轮必修-3）：SetLevel(MaxCooling) 的 FAST 写挂死后落地，不得
+        // 无条件覆盖无锁紧急回落的 NORMAL/闩锁/重挂、重新授予完整 3h 强冷（拆必修-3 红线）。
+        // 修法：写期间观测到紧急回落（generation 变化）→ 走到期兜底同构路径
+        // （RestoreDefaultCore + 超时置位），不授予新 3h。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+
+        var setLevelTask = Task.Run(() => controller.SetLevel(FanLevel.MaxCooling));
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        time.Now += TimeSpan.FromHours(3);
+        Assert.Null(Record.Exception(() => time.Timer!.Fire())); // 紧急回落：NORMAL+闩锁+重挂。
+        Assert.Contains(false, transport.MaxCoolingWrites);
+
+        transport.ReleaseFastWrite.Set(); // 挂死 FAST 写落地。
+        Assert.True(setLevelTask.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Null(Record.Exception(() => setLevelTask.GetAwaiter().GetResult()));
+
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel); // 回落结果不得被覆盖。
+        Assert.True(controller.MaxCoolingTimedOut); // 超时事件不得被吞。
+        Assert.Null(controller.RemainingMaxCoolingTime); // 不得重新授予 3h 倒计时。
+        Assert.False(transport.MaxCoolingWrites[^1]); // 挂死写落地后末位写必须是回落 NORMAL。
+        Assert.Equal(Timeout.InfiniteTimeSpan, time.Timer!.Due); // 不得重挂 3h 挂钟。
+        controller.Dispose();
+    }
 }

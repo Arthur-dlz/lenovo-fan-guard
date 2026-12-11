@@ -43,6 +43,13 @@ public sealed class EnergyDrvFanController : IFanController
     private bool _disposed;
 
     /// <summary>
+    /// 无锁紧急回落代数（t14 第二轮必修-3）：<see cref="EmergencyFallbackWithoutLock"/> 每次执行递增；
+    /// SetLevel(MaxCooling) 在 FAST 写前后比对，期间发生过紧急回落即判定挂死写落地会
+    /// 覆盖回落结果，改走到期兜底同构路径，不得重新授予完整 3h 强冷。
+    /// </summary>
+    private int _emergencyGeneration;
+
+    /// <summary>
     /// 强冷续保闩锁：回落未成功（安全时限到期或外部 RestoreDefault 写失败）时置位，
     /// 锁住续保（24×7 红线）。仅 <see cref="SetLevel(FanLevel)"/> 成功路径清除
     /// （用户重新授权强冷）——不得复用 <see cref="MaxCoolingTimedOut"/>：它会被
@@ -156,7 +163,20 @@ public sealed class EnergyDrvFanController : IFanController
             switch (level)
             {
                 case FanLevel.MaxCooling:
+                    // t14 第二轮必修-3：FAST 写若挂死后落地，不得无条件覆盖无锁紧急回落的
+                    // NORMAL/闩锁/重挂并重新授予完整 3h（拆「Tick 线程挂死不得永久 100% 强冷」
+                    // 红线）。写前后比对紧急回落代数，期间发生回落即走到期兜底同构路径。
+                    var generationBeforeFastWrite = Volatile.Read(ref _emergencyGeneration);
                     EnsureWrite(_transport.WriteMaxCooling(true), "写强冷 FAST");
+                    if (Volatile.Read(ref _emergencyGeneration) != generationBeforeFastWrite)
+                    {
+                        // 挂死写落地把设备拉回了 FAST：立即写 NORMAL 兜底（RestoreDefaultCore 不抛），
+                        // 超时置位如实暴露，不清闩锁、不重挂 3h 挂钟。
+                        RestoreDefaultCore();
+                        _maxCoolingTimedOut = true;
+                        break;
+                    }
+
                     _currentLevel = FanLevel.MaxCooling;
                     _lastMaxRefresh = _time.GetUtcNow();
                     _maxCoolingDeadline = _lastMaxRefresh + MaxCoolingSafetyTimeout;
@@ -499,6 +519,10 @@ public sealed class EnergyDrvFanController : IFanController
         {
             return;
         }
+
+        // t14 第二轮必修-3：先递增代数再写设备——让挂死写落地后的 SetLevel 收尾能观测到
+        // 「写期间发生过紧急回落」，不得覆盖回落结果。
+        Interlocked.Increment(ref _emergencyGeneration);
 
         try
         {

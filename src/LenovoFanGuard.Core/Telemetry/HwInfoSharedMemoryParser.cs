@@ -62,7 +62,7 @@ public static class HwInfoSharedMemoryParser
             return false;
         }
 
-        // 越界/短映射安全返回 false：段范围必须完全落在 buffer 内（long 防溢出）。
+        // 越界/短映射安全返回 false：段范围必须完全落在 buffer 内（ulong 精确算式防溢出）。
         if (!IsRangeWithin(data.Length, sensorSectionOffset, sensorElementSize, sensorCount) ||
             !IsRangeWithin(data.Length, readingSectionOffset, readingElementSize, readingCount))
         {
@@ -130,8 +130,11 @@ public static class HwInfoSharedMemoryParser
 
     private static bool IsRangeWithin(int totalLength, uint offset, uint elementSize, uint count)
     {
-        var end = (long)offset + ((long)elementSize * count);
-        return offset <= totalLength && end <= totalLength;
+        // t14 第二轮必修-1：(long)elementSize*count 在 unchecked 下可回绕负值绕过比较
+        // （0xFFFFFFFF×0xFFFFFFFF → -8589934591），随后越界 Slice/负容量抛异常，违背
+        // 「越界一律安全返回 false」契约。ulong 精确算式：最大乘积 (2³²-1)²+(2³²-1) < 2⁶⁴ 不回绕。
+        var end = (ulong)offset + ((ulong)elementSize * count);
+        return (ulong)offset <= (ulong)totalLength && end <= (ulong)totalLength;
     }
 
     /// <summary>定长字符字段：按首个 NUL 截断，全 NUL 视空；字节按 Latin1 无损解码。</summary>

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -181,5 +182,162 @@ public sealed class UserWritableAclTests
 
         Assert.False(UserWritableAcl.IsUserWritable(
             acl, userSid, new[] { BuiltinAdministrators, new SecurityIdentifier("S-1-5-114") }));
+    }
+
+    // ===== 评审必修（t14 第二轮必修-4）：NULL DACL ≠ 空 DACL =====
+
+    /// <summary>
+    /// 用 SetNamedSecurityInfoW 把目录 DACL 设成真 NULL DACL（只写 DACL 段）：
+    /// .NET 的 SetAccessControl/Persist 会连写 SACL 需 SeSecurityPrivilege，非本测试面。
+    /// </summary>
+    private static void SetNullDacl(string directory)
+    {
+        const int SeFileObject = 1; // SE_FILE_OBJECT（4 是 SE_REGISTRY_KEY，会报 ERROR_INVALID_PARAMETER）
+        const int DaclSecurityInformation = 0x4;
+        const int ProtectedDaclSecurityInformation = 0x20000000;
+
+        var status = SetNamedSecurityInfoW(
+            directory,
+            SeFileObject,
+            DaclSecurityInformation | ProtectedDaclSecurityInformation,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero);
+        Assert.Equal(0, status); // ERROR_SUCCESS：设不上必须让用例失败，不得静默。
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int SetNamedSecurityInfoW(
+        string pObjectName,
+        int objectType,
+        int securityInfo,
+        IntPtr psidOwner,
+        IntPtr psidGroup,
+        IntPtr pDacl,
+        IntPtr pSacl);
+
+    [Fact]
+    public void IsUserWritable_RealDirectoryWithNullDacl_ReturnsTrue_EveryoneFullControl()
+    {
+        // NULL DACL（无 DACL）= 全员完全控制。只扫 GetAccessRules 会因规则集为空误判不可写
+        // ——攻击者可预置 null DACL 目录骗过提权自启核查（security fail-open），必须判可写。
+        // 评审失败面即真实目录读取路径（FileSecurity 密封无法注入空规则集，用真目录实测）。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var dir = Path.Combine(Path.GetTempPath(), "lfg-nullDacl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            SetNullDacl(dir);
+
+            var acl = new DirectoryInfo(dir).GetAccessControl();
+            Assert.True(UserWritableAcl.IsUserWritable(acl, userSid));
+        }
+        finally
+        {
+            // null DACL = 全员完全控制（含 DELETE），直接删；不留 null DACL 目录在 %TEMP%。
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void IsUserWritable_NullDaclRealDescriptor_ReturnsTrue()
+    {
+        // 描述符往返口径同锁：无 DACL 一律判可写。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        var nullDacl = new RawSecurityDescriptor(ControlFlags.None, null, null, null, null);
+        var nullDaclBytes = new byte[nullDacl.BinaryLength];
+        nullDacl.GetBinaryForm(nullDaclBytes, 0);
+        acl.SetSecurityDescriptorBinaryForm(nullDaclBytes);
+
+        Assert.True(UserWritableAcl.IsUserWritable(acl, userSid));
+    }
+
+    [Fact]
+    public void IsUserWritable_EmptyDacl_RemainsNotWritable()
+    {
+        // 空 DACL（有 DACL 但 0 条 ACE）= 无人有权限，仍判不可写（不回归既有口径）。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        var acl = new FileSecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        var emptyDacl = new RawSecurityDescriptor(
+            ControlFlags.DiscretionaryAclPresent, null, null, null, new RawAcl(2, 0));
+        var emptyDaclBytes = new byte[emptyDacl.BinaryLength];
+        emptyDacl.GetBinaryForm(emptyDaclBytes, 0);
+        acl.SetSecurityDescriptorBinaryForm(emptyDaclBytes);
+
+        Assert.False(UserWritableAcl.IsUserWritable(acl, userSid));
+    }
+
+    // ===== 评审必修（t14 第二轮必修-2）：祖先链可写判定（换目录重植 TOCTOU） =====
+
+    [Fact]
+    public void IsAncestryUserWritable_GrandparentWritable_ReturnsTrueAndStopsAtHit()
+    {
+        // 立即目录收紧但祖先留 DELETE/DELETE_CHILD 仍可换目录重植恶意 exe——祖先逐环核查，
+        // 首个可写环命中即短路返回（不再访问更远祖先/卷根）。
+        var root = Path.GetPathRoot(Environment.CurrentDirectory)!;
+        var start = Path.Combine(root, "a", "b", "c");
+        var visited = new List<string>();
+        var grandparent = Path.Combine(root, "a");
+
+        var result = UserWritableAcl.IsAncestryUserWritable(start, dir =>
+        {
+            visited.Add(dir);
+            return string.Equals(dir, grandparent, StringComparison.OrdinalIgnoreCase);
+        });
+
+        Assert.True(result);
+        static string Trim(string p) => p.TrimEnd(Path.DirectorySeparatorChar);
+        Assert.Equal(
+            new[] { start, Path.Combine(root, "a", "b"), grandparent }.Select(Trim).ToArray(),
+            visited.Select(Trim).ToArray());
+    }
+
+    [Fact]
+    public void IsAncestryUserWritable_AllClean_ReturnsFalseVisitsUpToRoot()
+    {
+        var root = Path.GetPathRoot(Environment.CurrentDirectory)!;
+        var start = Path.Combine(root, "a", "b");
+        var visited = new List<string>();
+
+        var result = UserWritableAcl.IsAncestryUserWritable(start, dir =>
+        {
+            visited.Add(dir);
+            return false;
+        });
+
+        Assert.False(result);
+        // 自身 → 祖先 → 卷根（含根）全覆盖。
+        Assert.Equal(3, visited.Count);
+        Assert.Equal(start, visited[0]);
+        Assert.EndsWith("a", visited[1].TrimEnd(Path.DirectorySeparatorChar));
+        Assert.Equal(
+            root.TrimEnd(Path.DirectorySeparatorChar),
+            visited[2].TrimEnd(Path.DirectorySeparatorChar));
+    }
+
+    [Fact]
+    public void IsAncestryUserWritable_FetchThrows_ReturnsTrueFailClose()
+    {
+        // 取数异常按可写 fail-close（与调用方 IsDirectoryUserWritable 的 fail-safe 同口径）。
+        var start = Path.Combine(Path.GetPathRoot(Environment.CurrentDirectory)!, "a", "b");
+
+        var result = UserWritableAcl.IsAncestryUserWritable(start, _ => throw new InvalidOperationException("acl read failed"));
+
+        Assert.True(result);
+    }
+
+    [Fact]
+    public void IsAncestryUserWritable_EmptyPath_ReturnsTrueFailClose()
+    {
+        Assert.True(UserWritableAcl.IsAncestryUserWritable(string.Empty, _ => false));
     }
 }
