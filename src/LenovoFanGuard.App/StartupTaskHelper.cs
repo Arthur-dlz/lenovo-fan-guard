@@ -100,15 +100,26 @@ internal static class StartupTaskHelper
 
         // 用户可写目录（Downloads 便携解压）注册 HighestAvailable 自启构成提权缺口：
         // 中完整性用户可替换 exe，计划任务以管理员令牌执行。拒绝非管理员不可写目录。
+        // t13 口径保留：立即目录全量写类权利判定（WriteData/AppendData 也算——真用户可写目录仍拒）。
+        if (IsDirectoryUserWritable(Path.GetDirectoryName(path)))
+        {
+            error = "可执行文件所在目录对普通用户可写（如 Downloads），拒绝注册自启任务；请先安装到 Program Files 等管理员目录。";
+            return null;
+        }
+
         // t14 第二轮必修-2：只查 exe 立即目录不够——祖先目录留 DELETE/DELETE_CHILD 仍可换目录
-        // 重植恶意 exe 后由 HighestAvailable 拉起（提权 TOCTOU）。改查自身→祖先→卷根全链，
-        // 任一环可写即拒（UserWritableAcl.IsAncestryUserWritable，空路径/异常 fail-close）。
+        // 重植恶意 exe 后由 HighestAvailable 拉起（提权 TOCTOU）。改查自身→祖先全链，任一环可写
+        // 即拒（UserWritableAcl.IsAncestryUserWritable，空路径/异常 fail-close）。
+        // t14 第三轮必修-1：祖先链换目录能力判定用专用掩码（只算 DELETE/DELETE_CHILD/WRITE_DAC/
+        // TAKE_OWNERSHIP）并跳过卷根、滤 InheritOnly——卷根默认 ACL 的 Authenticated Users:(AD)、
+        // (OI)(CI)(IO)(M) 曾把 Program Files 等任意 C:\ 安装误判可写全灭。立即目录/exe 文件仍用
+        // 全量掩码（t13 语义不回归）。
         // notCovered：App 无测试工程，本接线无法自动化验证；谓词本体由 Core.Tests 覆盖。
         if (UserWritableAcl.IsAncestryUserWritable(
                 Path.GetDirectoryName(path) ?? string.Empty,
-                IsDirectoryUserWritable))
+                dir => IsDirectoryUserWritable(dir, UserWritableAcl.AncestrySwapRights)))
         {
-            error = "可执行文件所在目录或其祖先目录对普通用户可写（如 Downloads），拒绝注册自启任务；请先安装到 Program Files 等管理员目录。";
+            error = "可执行文件祖先目录可被普通用户换目录重植，拒绝注册自启任务；请先安装到 Program Files 等管理员目录。";
             return null;
         }
 
@@ -123,8 +134,9 @@ internal static class StartupTaskHelper
         return Path.GetFullPath(path);
     }
 
-    /// <summary>判定目录是否对非管理员用户可写（Everyone/Users/Authenticated Users/当前用户 SID 有写权）。</summary>
-    private static bool IsDirectoryUserWritable(string? directory)
+    /// <summary>判定目录是否对非管理员用户可写（Everyone/Users/Authenticated Users/当前用户 SID 有写权）。
+    /// <paramref name="writableRights"/> 缺省全量写类权利；祖先链场景传 UserWritableAcl.AncestrySwapRights。</summary>
+    private static bool IsDirectoryUserWritable(string? directory, FileSystemRights? writableRights = null)
     {
         if (string.IsNullOrWhiteSpace(directory))
         {
@@ -136,7 +148,7 @@ internal static class StartupTaskHelper
             var acl = new DirectoryInfo(directory).GetAccessControl();
             // t13 评审修-2：User+Groups 全量令牌组比对，INTERACTIVE 等令牌组写命中同判可写。
             var identity = WindowsIdentity.GetCurrent();
-            return UserWritableAcl.IsUserWritable(acl, identity.User, identity.Groups?.OfType<SecurityIdentifier>());
+            return UserWritableAcl.IsUserWritable(acl, identity.User, identity.Groups?.OfType<SecurityIdentifier>(), writableRights);
         }
         catch
         {

@@ -29,6 +29,19 @@ public static class UserWritableAcl
         | FileSystemRights.TakeOwnership;
 
     /// <summary>
+    /// 祖先链顶换能力专用掩码（t14 评审必修-1）：祖先目录对安装链的威胁只有「顶换目录链」——
+    /// DELETE（删/改名自身）/DELETE_CHILD（顶换内容）/WRITE_DAC（自改 ACL）/TAKE_OWNERSHIP。
+    /// 内容写类权利（Write/WriteData/AppendData）不构成顶换能力，计入会把卷根默认
+    /// Authenticated Users:(AD) 误判可写 → Program Files 等任意 C:\ 安装的自启注册全灭。
+    /// 属主命中仍判可写（owner 隐含 WRITE_DAC 即 ChangePermissions，在本掩码内）。
+    /// </summary>
+    public const FileSystemRights AncestrySwapRights =
+        FileSystemRights.Delete
+        | FileSystemRights.DeleteSubdirectoriesAndFiles
+        | FileSystemRights.ChangePermissions
+        | FileSystemRights.TakeOwnership;
+
+    /// <summary>
     /// 仅 elevated 才在令牌中启用的 SID：UAC 过滤令牌里为 deny-only（Medium IL 不可作
     /// Allow ACE 匹配），elevated 后转启用组必入 <c>WindowsIdentity.Groups</c>。剔除防
     /// fail-close（t13 评审修-5）：不剔会把 Program Files 默认 ACL（Administrators
@@ -47,11 +60,14 @@ public static class UserWritableAcl
     /// 被放行（fail-open），调用方必须传 <c>WindowsIdentity.GetCurrent()</c> 的 User+Groups。
     /// <paramref name="userGroups"/> 中仅 elevated 可用的 SID（Administrators/S-1-5-114）
     /// 不算 Medium IL 可写证据，比对时剔除。
+    /// <paramref name="writableRights"/> 缺省为全量写类权利；祖先链场景传
+    /// <see cref="AncestrySwapRights"/>（只算顶换能力）。
     /// </summary>
     public static bool IsUserWritable(
         FileSystemSecurity acl,
         SecurityIdentifier? userSid,
-        IEnumerable<SecurityIdentifier>? userGroups = null)
+        IEnumerable<SecurityIdentifier>? userGroups = null,
+        FileSystemRights? writableRights = null)
     {
         ArgumentNullException.ThrowIfNull(acl);
 
@@ -91,6 +107,8 @@ public static class UserWritableAcl
             return true;
         }
 
+        var rightsMask = writableRights ?? WritableRights;
+
         foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType != AccessControlType.Allow)
@@ -98,7 +116,14 @@ public static class UserWritableAcl
                 continue;
             }
 
-            if ((rule.FileSystemRights & WritableRights) == 0)
+            // t14 第三轮必修-1：InheritOnly（(IO)）ACE 只向下继承、对本对象零效力，计入会把
+            // 卷根默认 ACL 的 (OI)(CI)(IO)(M) 误判可写（连带任意 C:\ 安装自启全灭）。
+            if ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0)
+            {
+                continue;
+            }
+
+            if ((rule.FileSystemRights & rightsMask) == 0)
             {
                 continue;
             }
@@ -116,8 +141,11 @@ public static class UserWritableAcl
     /// <summary>
     /// 目录至卷根祖先链可写判定（t14 第二轮必修-2）：exe 立即目录收紧但祖先目录留
     /// DELETE/DELETE_CHILD 仍可换目录重植恶意 exe 后由 HighestAvailable 拉起（提权 TOCTOU）。
-    /// 自身→祖先→卷根逐环由 <paramref name="isDirectoryUserWritable"/> 判定，任一环可写即 true；
+    /// 自身→祖先逐环由 <paramref name="isDirectoryUserWritable"/> 判定，任一环可写即 true；
     /// 空路径/路径不可解析/取数抛按可写 fail-close（与调用方 fail-safe 同口径）。
+    /// t14 第三轮必修-1：卷根跳过不判定——卷根默认 ACL（Authenticated Users:(AD)、
+    /// (OI)(CI)(IO)(M)）是机器常态且内容写不构成对安装树的顶换能力，计入会把 Program Files
+    /// 等任意 C:\ 安装误判可写全灭。
     /// </summary>
     public static bool IsAncestryUserWritable(
         string directory,
@@ -142,16 +170,20 @@ public static class UserWritableAcl
 
         while (current is not null)
         {
-            try
+            // 卷根（Parent == null）跳过：见方法注释。
+            if (current.Parent is not null)
             {
-                if (isDirectoryUserWritable(current.FullName))
+                try
                 {
-                    return true;
+                    if (isDirectoryUserWritable(current.FullName))
+                    {
+                        return true;
+                    }
                 }
-            }
-            catch
-            {
-                return true; // 取数失败 fail-close。
+                catch
+                {
+                    return true; // 取数失败 fail-close。
+                }
             }
 
             current = current.Parent;

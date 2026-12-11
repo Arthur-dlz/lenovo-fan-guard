@@ -1086,4 +1086,84 @@ public sealed class EnergyDrvFanControllerTests
         Assert.Equal(Timeout.InfiniteTimeSpan, time.Timer!.Due); // 不得重挂 3h 挂钟。
         controller.Dispose();
     }
+
+    // ===== 评审必修（t14 第三轮必修-2/-3）：挂死 IO 持锁时急停/关机/UI 读取不得被饿死 =====
+
+    [Fact]
+    public void RestoreDefault_WhenSyncLockHeldByHungIo_WritesNormalWithoutBlocking()
+    {
+        // 必修-2：急停钩子（CliCommands.SetEmergencyRestore(controller.RestoreDefault)）与关机
+        // 路径（TrayApplicationContext 退出兜底）同场景——_sync 被挂死 IO 长持时 RestoreDefault
+        // 的无界 lock(_sync) 会饿死 NORMAL 写：风扇留 FAST、进程退不出（拆「禁止任何形式的
+        // 24×7 死锁 100% 强冷」红线）。修法：对齐看门狗模式——TryEnter 限时拿锁，超时代数式
+        // 无锁写 NORMAL（挂死写落地后由 SetLevel 收尾观测回落）。
+        // 不回归：RestoreDefault 不抛且幂等、闩锁语义、看门狗红线不变。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+
+        var setLevelTask = Task.Run(() => controller.SetLevel(FanLevel.MaxCooling));
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5))); // IO 已挂死且 _sync 被持有。
+
+        var restoreTask = Task.Run(() => controller.RestoreDefault());
+        Assert.True(restoreTask.Wait(TimeSpan.FromSeconds(5))); // 不得无限期阻塞。
+        Assert.Null(Record.Exception(() => restoreTask.GetAwaiter().GetResult())); // 不抛。
+        Assert.Contains(false, transport.MaxCoolingWrites); // 无锁 NORMAL 已写出。
+
+        transport.ReleaseFastWrite.Set(); // 放行挂死写。
+        Assert.True(setLevelTask.Wait(TimeSpan.FromSeconds(5)));
+        // 代数守卫回归锁：挂死 FAST 写落地后不得覆盖回落结果，末位必须是回落 NORMAL。
+        Assert.False(transport.MaxCoolingWrites[^1]);
+        controller.Dispose();
+    }
+
+    [Fact]
+    public void Dispose_WhenSyncLockHeldByHungIo_WritesNormalAndReturns()
+    {
+        // 必修-2（关机面）：Dispose 无界 lock(_sync) 会让进程退不出。同构修法：TryEnter 限时
+        // + 超时代数式无锁写 NORMAL（退出兜底不留 FAST）后照常收挂钟。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+
+        var setLevelTask = Task.Run(() => controller.SetLevel(FanLevel.MaxCooling));
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        var disposeTask = Task.Run(() => controller.Dispose());
+        Assert.True(disposeTask.Wait(TimeSpan.FromSeconds(5))); // 进程退出不得被锁卡死。
+        Assert.Null(Record.Exception(() => disposeTask.GetAwaiter().GetResult()));
+        Assert.Contains(false, transport.MaxCoolingWrites); // 退出兜底写 NORMAL。
+
+        transport.ReleaseFastWrite.Set();
+        Assert.True(setLevelTask.Wait(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void ReadOnlyProperties_WhenSyncLockHeldByHungIo_ReadWithoutBlocking()
+    {
+        // 必修-3：四个只读属性无界 lock(_sync)——挂死 IO 持锁时 UI 线程读 CurrentLevel/
+        // LastWriteFailure/MaxCoolingTimedOut/RemainingMaxCoolingTime 全部卡死，B-1 仪表盘显示面
+        // 失效。修法：锁外原子快照读（enum/bool/引用原子；_maxCoolingDeadline 改 long ticks+
+        // Volatile.Read 防撕裂）。不回归：属性语义与 Remaining 契约（非强冷→null、到期→Zero）不变。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+
+        var setLevelTask = Task.Run(() => controller.SetLevel(FanLevel.MaxCooling));
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        var readTask = Task.Run(() =>
+        {
+            _ = controller.CurrentLevel;
+            _ = controller.LastWriteFailure;
+            _ = controller.MaxCoolingTimedOut;
+            _ = controller.RemainingMaxCoolingTime;
+        });
+        Assert.True(readTask.Wait(TimeSpan.FromSeconds(5))); // 不得随 _sync 卡死。
+        Assert.Null(Record.Exception(() => readTask.GetAwaiter().GetResult()));
+
+        transport.ReleaseFastWrite.Set();
+        Assert.True(setLevelTask.Wait(TimeSpan.FromSeconds(5)));
+        controller.Dispose();
+    }
 }

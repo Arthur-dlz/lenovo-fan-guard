@@ -302,7 +302,7 @@ public sealed class UserWritableAclTests
     }
 
     [Fact]
-    public void IsAncestryUserWritable_AllClean_ReturnsFalseVisitsUpToRoot()
+    public void IsAncestryUserWritable_AllClean_ReturnsFalseSkipsVolumeRoot()
     {
         var root = Path.GetPathRoot(Environment.CurrentDirectory)!;
         var start = Path.Combine(root, "a", "b");
@@ -315,13 +315,12 @@ public sealed class UserWritableAclTests
         });
 
         Assert.False(result);
-        // 自身 → 祖先 → 卷根（含根）全覆盖。
-        Assert.Equal(3, visited.Count);
-        Assert.Equal(start, visited[0]);
-        Assert.EndsWith("a", visited[1].TrimEnd(Path.DirectorySeparatorChar));
+        // 自身→祖先逐环全覆盖，卷根跳过不访问（t14 第三轮必修-1 修正旧期望「visits up to root」：
+        // 卷根默认 ACL 含宽 ACE，计入会把 Program Files 等任意 C:\ 安装误判可写全灭）。
+        static string Trim(string p) => p.TrimEnd(Path.DirectorySeparatorChar);
         Assert.Equal(
-            root.TrimEnd(Path.DirectorySeparatorChar),
-            visited[2].TrimEnd(Path.DirectorySeparatorChar));
+            new[] { start, Path.Combine(root, "a") }.Select(Trim).ToArray(),
+            visited.Select(Trim).ToArray());
     }
 
     [Fact]
@@ -339,5 +338,121 @@ public sealed class UserWritableAclTests
     public void IsAncestryUserWritable_EmptyPath_ReturnsTrueFailClose()
     {
         Assert.True(UserWritableAcl.IsAncestryUserWritable(string.Empty, _ => false));
+    }
+
+    // ===== 评审必修（t14 第三轮必修-1）：祖先链换目录掩码 + 卷根跳过 + InheritOnly 过滤 =====
+
+    [Fact]
+    public void IsAncestryUserWritable_WritableOnlyAtVolumeRoot_ReturnsFalse()
+    {
+        // 卷根默认 ACL 宽（Authenticated Users:(AD) 等）是机器常态——卷根可写不得否决安装，
+        // 跳过卷根（t14 第三轮必修-1）：换目录重植能力只看安装目录自身与中间祖先。
+        var root = Path.GetPathRoot(Environment.CurrentDirectory)!;
+        var start = Path.Combine(root, "Program Files", "LenovoFanGuard");
+        var visited = new List<string>();
+        static string Trim(string p) => p.TrimEnd(Path.DirectorySeparatorChar);
+
+        var result = UserWritableAcl.IsAncestryUserWritable(start, dir =>
+        {
+            visited.Add(dir);
+            return string.Equals(Trim(dir), Trim(root), StringComparison.OrdinalIgnoreCase);
+        });
+
+        Assert.False(result);
+        Assert.DoesNotContain(Trim(root), visited.Select(Trim)); // 卷根本体不得被访问。
+    }
+
+    [Fact]
+    public void IsUserWritable_InheritOnlyAce_DoesNotGrantWritability()
+    {
+        // InheritOnly（(OI)(CI)(IO)）只向下继承、对本对象零效力。卷根默认 ACL 的
+        // Authenticated Users:(OI)(CI)(IO)(M) 会被 GetAccessRules 计入——不滤会把卷根误判
+        // 可写，连带 Program Files 等任意 C:\ 安装自启全灭（t14 第三轮必修-1）。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var acl = new DirectorySecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(
+            userSid,
+            FileSystemRights.Modify,
+            InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit,
+            PropagationFlags.InheritOnly,
+            AccessControlType.Allow));
+
+        Assert.False(UserWritableAcl.IsUserWritable(acl, userSid));
+    }
+
+    [Fact]
+    public void IsUserWritable_InheritableEffectiveAce_StillWritable()
+    {
+        // 对照：非 InheritOnly 的可继承 ACE 对本对象有效——过滤不得误伤（fail-close 口径不变）。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var acl = new DirectorySecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(
+            userSid,
+            FileSystemRights.Modify,
+            InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+
+        Assert.True(UserWritableAcl.IsUserWritable(acl, userSid));
+    }
+
+    [Fact]
+    public void IsUserWritable_RealSystemVolumeRootAcl_WithAncestrySwapRights_IsNotWritable()
+    {
+        // 真实系统卷根 ACL 用例（实测 icacls C:\：Administrators/SYSTEM (OI)(CI)(F)、
+        // Users (OI)(CI)(RX)、Authenticated Users:(OI)(CI)(IO)(M)+(AD)，owner=TrustedInstaller）：
+        // 全量写类掩码下 (AD)=AppendData 即判可写——这就是「任意 C:\ 安装自启全灭」的实机根因。
+        // 祖先链换目录掩码（只算 DELETE/DELETE_CHILD/WRITE_DAC/TAKE_OWNERSHIP）+ InheritOnly
+        // 过滤后必须判不可写（t14 第三轮必修-1）。
+        // 取系统卷根（SystemDirectory 所在卷）而非 CurrentDirectory 卷：开发机测试 bin 在 D:\，
+        // D:\ 根实测 Authenticated Users:(M) 非 InheritOnly、真含 DELETE——谓词判可写是正确行为，
+        // 不能拿来断言不可写；评审场景钉的是 C:\ 卷根默认 ACL。
+        var root = Path.GetPathRoot(Environment.SystemDirectory)!;
+        var rootAcl = new DirectoryInfo(root).GetAccessControl();
+        var identity = WindowsIdentity.GetCurrent();
+
+        Assert.False(UserWritableAcl.IsUserWritable(
+            rootAcl,
+            identity.User,
+            identity.Groups?.OfType<SecurityIdentifier>(),
+            UserWritableAcl.AncestrySwapRights));
+    }
+
+    [Theory]
+    [InlineData(FileSystemRights.Delete)]
+    [InlineData(FileSystemRights.DeleteSubdirectoriesAndFiles)]
+    [InlineData(FileSystemRights.ChangePermissions)]
+    [InlineData(FileSystemRights.TakeOwnership)]
+    public void IsUserWritable_AncestrySwapRights_SwapCapability_IsWritable(FileSystemRights rights)
+    {
+        // 换目录重植所需能力（DELETE/DELETE_CHILD/WRITE_DAC/TAKE_OWNERSHIP）命中即判可写。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var acl = new DirectorySecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(userSid, rights, AccessControlType.Allow));
+
+        Assert.True(UserWritableAcl.IsUserWritable(acl, userSid, null, UserWritableAcl.AncestrySwapRights));
+    }
+
+    [Theory]
+    [InlineData(FileSystemRights.WriteData)]
+    [InlineData(FileSystemRights.AppendData)]
+    public void IsUserWritable_AncestrySwapRights_ContentWriteOnly_IsNotWritable(FileSystemRights rights)
+    {
+        // 内容写不构成顶换目录能力：祖先链掩码下不判可写；全量写类掩码（t13 口径，立即
+        // 目录/exe 文件判定用）仍判可写——t13「真用户可写目录仍拒」语义不回归。
+        var userSid = WindowsIdentity.GetCurrent().User;
+        Assert.NotNull(userSid);
+        var acl = new DirectorySecurity();
+        acl.SetOwner(BuiltinAdministrators);
+        acl.AddAccessRule(new FileSystemAccessRule(userSid, rights, AccessControlType.Allow));
+
+        Assert.False(UserWritableAcl.IsUserWritable(acl, userSid, null, UserWritableAcl.AncestrySwapRights));
+        Assert.True(UserWritableAcl.IsUserWritable(acl, userSid));
     }
 }
