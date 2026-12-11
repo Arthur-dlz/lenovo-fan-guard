@@ -204,9 +204,10 @@ public sealed class EnergyDrvFanController : IFanController
                     RestoreDefaultCore();
                 }
 
-                // 超时状态如实暴露（锁不吞超时语义）：RestoreDefault 会清标志，
-                // 到期仍在强冷时重新置位。
-                if (_currentLevel == FanLevel.MaxCooling && now >= _maxCoolingDeadline)
+                // 超时状态如实暴露（锁不吞超时语义）：RestoreDefault 会清标志，到期就重新置位。
+                // 置位条件不得要求仍在强冷——闩锁自愈成功本拍即落 EcAuto，那样会把超时事件
+                // 吞掉（App 先 Tick 后读标志 → UI 停留 ForceMax、硬件已 EcAuto、无提示）。
+                if (now >= _maxCoolingDeadline)
                 {
                     _maxCoolingTimedOut = true;
                 }
@@ -399,7 +400,8 @@ public sealed class EnergyDrvFanController : IFanController
                     RestoreDefaultCore();
                 }
 
-                if (_currentLevel == FanLevel.MaxCooling && now >= _maxCoolingDeadline)
+                // 与 TickCore 同构（评审必修）：到期就置位，不因自愈成功落 EcAuto 而吞掉超时事件。
+                if (now >= _maxCoolingDeadline)
                 {
                     _maxCoolingTimedOut = true;
                 }

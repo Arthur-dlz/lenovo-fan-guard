@@ -915,4 +915,50 @@ public sealed class EnergyDrvFanControllerTests
             controller.Dispose();
         }));
     }
+
+    [Fact]
+    public void Tick_LatchSelfHealSucceeds_AfterDeadline_TimeoutFlagNotSwallowed()
+    {
+        // 评审必修（t14 OCR-3）：闩锁分支自愈成功（回落 EcAuto）经 RestoreDefaultCore 清掉
+        // MaxCoolingTimedOut 后，到期超时标志必须重新置位——App 先 Tick 后读标志，
+        // 吞掉即 UI 停留 ForceMax、硬件已 EcAuto、无提示（违背「锁不吞超时语义」与不虚报红线）。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick(); // 到期回落失败 → 退避 + 闩锁，超时标志已置
+        Assert.True(controller.MaxCoolingTimedOut);
+
+        transport.WriteMaxCoolingSucceeds = true; // 设备恢复
+        time.Now += TimeSpan.FromSeconds(9); // 退避到期
+        controller.Tick(); // 闩锁分支自愈成功 → EcAuto
+
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.True(controller.MaxCoolingTimedOut); // 超时事件不得被自愈吞掉。
+    }
+
+    [Fact]
+    public void SafetyWatchdog_LatchSelfHealSucceeds_AfterDeadline_TimeoutFlagNotSwallowed()
+    {
+        // 评审必修（t14 OCR-3）：看门狗闩锁分支同病，经 FakeTimer.Fire() 走 SafetyWatchdogTick。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+
+        transport.WriteMaxCoolingSucceeds = false;
+        time.Now += TimeSpan.FromHours(3);
+        controller.Tick(); // 到期回落失败 → 退避 + 闩锁，超时标志已置
+        Assert.True(controller.MaxCoolingTimedOut);
+
+        transport.WriteMaxCoolingSucceeds = true; // 设备恢复
+        time.Now += TimeSpan.FromSeconds(9); // 退避到期
+        time.Timer!.Fire(); // 看门狗闩锁分支自愈 → EcAuto
+
+        Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
+        Assert.True(controller.MaxCoolingTimedOut); // 超时事件不得被自愈吞掉。
+    }
 }

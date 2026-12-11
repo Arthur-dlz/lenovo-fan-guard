@@ -141,13 +141,13 @@ public static class HwInfoReadingMapper
     }
 
     /// <summary>
-    /// GB2312/GBK 编码字节（编码表定值，避免引入 CodePages NuGet 依赖）：
-    /// 封=B7E8 装=D7B0 总=D7DC。
+    /// GB2312/GBK 编码字节（CP936 实测定值：封装=B7E2 D7B0、总=D7DC，禁止拍脑袋写码位；
+    /// 引入 CodePages NuGet 可换运行时编码表，本轮禁依赖故硬编码）。
     /// </summary>
     private static readonly IReadOnlyDictionary<string, byte[]> GbkBytes =
         new Dictionary<string, byte[]>
         {
-            ["封装"] = new byte[] { 0xB7, 0xE8, 0xD7, 0xB0 },
+            ["封装"] = new byte[] { 0xB7, 0xE2, 0xD7, 0xB0 },
             ["总"] = new byte[] { 0xD7, 0xDC },
         };
 }

@@ -28,7 +28,14 @@ public sealed class HwInfoSharedMemoryReader : IHwInfoSharedMemorySource
 
     private const uint FileMapRead = 0x0004;
     private const uint Synchronize = 0x00100000;
+
+    /// <summary>ReleaseMutex 需要 MUTEX_MODIFY_STATE：仅 SYNCHRONIZE 打开的句柄释放必败（评审必修）。</summary>
+    private const uint MutexModifyState = 0x0001;
+
     private const uint WaitObject0 = 0x00000000;
+
+    /// <summary>持锁线程死亡后的所有权转让：拿到也算已锁定，必须释放（评审必修）。</summary>
+    private const uint WaitAbandoned = 0x00000080;
 
     /// <summary>防御性上限：真实 HWiNFO 块为 KB 级，超限按损坏处理。</summary>
     private const int MaxMappingBytes = 16 * 1024 * 1024;
@@ -61,11 +68,14 @@ public sealed class HwInfoSharedMemoryReader : IHwInfoSharedMemorySource
                 return false;
             }
 
-            // 一致性锁：拿不到（未建/被占用/权限）允许无锁只读。
-            mutex = OpenMutexW(Synchronize, false, MutexName);
+            // 一致性锁：拿不到（未建/被占用/权限）允许无锁只读。句柄必须带
+            // MUTEX_MODIFY_STATE，否则 finally 的 ReleaseMutex 缺权限永败、锁逐轮泄漏，
+            // HWiNFO 自身取不到锁→共享内存停更（评审必修）。
+            mutex = OpenMutexW(Synchronize | MutexModifyState, false, MutexName);
             if (mutex != IntPtr.Zero)
             {
-                locked = WaitForSingleObject(mutex, 0) == WaitObject0;
+                var waitResult = WaitForSingleObject(mutex, 0);
+                locked = waitResult == WaitObject0 || waitResult == WaitAbandoned;
             }
 
             if (!TryGetViewSize(view, out var viewSize) || viewSize < HwInfoSharedMemoryLayout.HeaderSize)
@@ -98,13 +108,11 @@ public sealed class HwInfoSharedMemoryReader : IHwInfoSharedMemorySource
         {
             if (locked)
             {
-                try
+                // 释放返回值不得静默吞掉（评审必修）：失败即锁泄漏，Trace 留痕可查证。
+                if (!ReleaseMutex(mutex))
                 {
-                    ReleaseMutex(mutex);
-                }
-                catch
-                {
-                    // best-effort。
+                    System.Diagnostics.Trace.WriteLine(
+                        "[LenovoFanGuard] HwInfoSharedMemoryReader: ReleaseMutex 失败（一致性锁泄漏）");
                 }
             }
 

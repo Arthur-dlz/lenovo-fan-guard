@@ -52,17 +52,23 @@ public sealed class HwInfoReadingMapperTests
     public void TryMap_MapsChineseLabels_InUtf8AndGbkDecodedForms()
     {
         // Temp 且含 Package/封装；Usage 且含 Total/总。UTF-8/GBK 解码残留都必须命中。
-        var readings = new[]
-        {
-            Reading(HwInfoReadingType.Temp, "CPU Package", Utf8Mojibake("封装"), 60.0),
-            Reading(HwInfoReadingType.Usage, "CPU Total", GbkMojibake(0xD7, 0xDC), 33.0),
-        };
+        // GBK 字节以 CP936 实测为准：封装=B7E2 D7B0、总=D7DC（严禁拍脑袋写码位）。
+        var utf8 = HwInfoReadingMapper.TryMap(
+            new[] { Reading(HwInfoReadingType.Temp, "CPU Package", Utf8Mojibake("封装"), 60.0) },
+            TelemetrySource.HwInfo);
+        Assert.NotNull(utf8);
+        Assert.Equal(60.0, utf8!.CpuPackageTemperatureCelsius);
 
-        var snapshot = HwInfoReadingMapper.TryMap(readings, TelemetrySource.HwInfo);
-
-        Assert.NotNull(snapshot);
-        Assert.Equal(60.0, snapshot!.CpuPackageTemperatureCelsius);
-        Assert.Equal(33.0, snapshot.CpuUsagePercent);
+        var gbk = HwInfoReadingMapper.TryMap(
+            new[]
+            {
+                Reading(HwInfoReadingType.Temp, "CPU Package", GbkMojibake(0xB7, 0xE2, 0xD7, 0xB0), 61.0),
+                Reading(HwInfoReadingType.Usage, "CPU Total", GbkMojibake(0xD7, 0xDC), 33.0),
+            },
+            TelemetrySource.HwInfo);
+        Assert.NotNull(gbk);
+        Assert.Equal(61.0, gbk!.CpuPackageTemperatureCelsius);
+        Assert.Equal(33.0, gbk.CpuUsagePercent);
     }
 
     [Fact]
