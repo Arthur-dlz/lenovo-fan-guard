@@ -16,6 +16,12 @@ public sealed class EnergyDrvFanController : IFanController
     private static readonly TimeSpan MaxCoolingRefreshInterval = TimeSpan.FromSeconds(8.95);
     private static readonly TimeSpan DytcRefreshInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// 看门狗拿锁限时（评审必修-3）：健康写入为毫秒级，限时内拿不到锁即判定设备 IO 挂死，
+    /// 走无锁紧急回落——看门狗不得被跨阻塞 IO 的长持锁饿死（24×7 红线）。
+    /// </summary>
+    private static readonly TimeSpan WatchdogLockAcquireTimeout = TimeSpan.FromMilliseconds(250);
+
     /// <summary>状态机串行化闸门：CurrentLevel/refresh/deadline/闩锁全部在锁内读写。</summary>
     private readonly object _sync = new();
 
@@ -139,6 +145,14 @@ public sealed class EnergyDrvFanController : IFanController
     {
         lock (_sync)
         {
+            // 评审必修（t14 必修-1）：已 Dispose 实例整类惰性——此前不查 _disposed 会写 FAST
+            // 且 ArmSafetyWatchdog 对已释放定时器抛 ObjectDisposedException（风扇停 100% 无
+            // 安全超时）。不回归：非 Dispose 实例行为不变（含非法档位仍抛 ArgumentOutOfRangeException）。
+            if (_disposed)
+            {
+                return;
+            }
+
             switch (level)
             {
                 case FanLevel.MaxCooling:
@@ -183,6 +197,12 @@ public sealed class EnergyDrvFanController : IFanController
     {
         lock (_sync)
         {
+            // 评审必修（t14 必修-1）：已 Dispose 实例不得再写设备（续保/DYTC 重发同禁）。
+            if (_disposed)
+            {
+                return;
+            }
+
             TickCore();
         }
     }
@@ -266,6 +286,14 @@ public sealed class EnergyDrvFanController : IFanController
     {
         lock (_sync)
         {
+            // 评审必修（t14 必修-1）：已 Dispose 实例惰性——死实例不得与新实例抢写设备
+            // （Dispose 换实例场景旧实例写 NORMAL 会打断新控制器强冷）。不回归：
+            // RestoreDefault 不抛且幂等红线不变（惰性返回天然不抛）。
+            if (_disposed)
+            {
+                return;
+            }
+
             try
             {
                 RestoreDefaultCore();
@@ -346,11 +374,29 @@ public sealed class EnergyDrvFanController : IFanController
 
     /// <summary>挂安全看门狗到强冷安全时限（一次性）；已到期/回拨由回调自行重挂。</summary>
     private void ArmSafetyWatchdog()
-        => _safetyWatchdog?.Change(MaxCoolingSafetyTimeout, Timeout.InfiniteTimeSpan);
+    {
+        try
+        {
+            _safetyWatchdog?.Change(MaxCoolingSafetyTimeout, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+            // 评审必修（t14 必修-1）：与 Dispose 竞态时已释放定时器不得抛（入口守卫后本不可达，兜底防御）。
+        }
+    }
 
     /// <summary>解除安全看门狗（离开强冷即无 100% 风险面）。</summary>
     private void DisarmSafetyWatchdog()
-        => _safetyWatchdog?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    {
+        try
+        {
+            _safetyWatchdog?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+            // 同上：释放竞态防御，不抛。
+        }
+    }
 
     /// <summary>
     /// 释放安全看门狗（集成评审修-1）：换超时重建控制器时旧实例必须收掉挂钟，
@@ -374,10 +420,19 @@ public sealed class EnergyDrvFanController : IFanController
     /// <summary>
     /// 看门狗到点（独立于调用方 Tick，集成扫描 #66）：只做到期/退避回落与超时置位，
     /// 与 TickCore 的强冷到期分支同构，绝不重拉 FAST（24×7 红线）；续保仍归 Tick。
+    /// 评审必修（t14 必修-3）：_sync 跨阻塞设备 IO 全程持有，锁内路径会被挂死 IO 饿死——
+    /// TryEnter 限时拿锁，超时走无锁紧急回落，保证「Tick 线程挂死不得永久 100% 强冷」红线成立。
     /// </summary>
     private void SafetyWatchdogTick()
     {
-        lock (_sync)
+        if (!Monitor.TryEnter(_sync, WatchdogLockAcquireTimeout))
+        {
+            // 挂死 IO 长持 _sync：无锁紧急兜底（评审必修-3）。
+            EmergencyFallbackWithoutLock();
+            return;
+        }
+
+        try
         {
             if (_disposed)
             {
@@ -426,6 +481,45 @@ public sealed class EnergyDrvFanController : IFanController
                     ? _maxCoolingRetryAfter - now
                     : MaxCoolingRefreshInterval;
             _safetyWatchdog?.Change(due, Timeout.InfiniteTimeSpan);
+        }
+        finally
+        {
+            Monitor.Exit(_sync);
+        }
+    }
+
+    /// <summary>
+    /// 无锁紧急兜底（评审必修-3）：_sync 被挂死设备 IO 长持时，只写 NORMAL 把风扇拉出 100%，
+    /// 不碰 DYTC、不抛；状态标志无锁置位（bool/时间戳写撕裂风险可忽略，锁恢复后由到期/闩锁
+    /// 分支自愈补齐语义），并重挂兜底防挂死写落地后回 FAST。
+    /// </summary>
+    private void EmergencyFallbackWithoutLock()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _transport.WriteMaxCooling(false);
+        }
+        catch
+        {
+            // 紧急路径不得抛。
+        }
+
+        _maxCoolingTimedOut = true;
+        _maxCoolingRefreshLock = true;
+        _maxCoolingRetryAfter = _time.GetUtcNow() + MaxCoolingRefreshInterval;
+
+        try
+        {
+            _safetyWatchdog?.Change(MaxCoolingRefreshInterval, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+            // 与 Dispose 竞态：已释放定时器不抛。
         }
     }
 }

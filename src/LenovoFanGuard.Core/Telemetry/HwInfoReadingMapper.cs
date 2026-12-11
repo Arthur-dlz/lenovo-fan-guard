@@ -46,20 +46,27 @@ public static class HwInfoReadingMapper
             switch (reading.Type)
             {
                 case HwInfoReadingType.Temp:
+                    // 评审必修（t14）：Unit 必须校验/换算——华氏度按摄氏度入库会让 Auto 策略
+                    // 恒判高温强冷；未知非空单位拒收禁瞎入库（字段留 null 走降级）。
+                    if (!TryNormalizeTemperatureCelsius(reading, out var celsius))
+                    {
+                        break;
+                    }
+
                     if (ContainsLabel(label, "Package") || ContainsLabel(label, "封装"))
                     {
-                        packageTemperature ??= reading.Value;
+                        packageTemperature ??= celsius;
                     }
                     else if (ContainsLabel(label, "Core Max"))
                     {
-                        coreMaxSensor ??= reading.Value;
+                        coreMaxSensor ??= celsius;
                     }
                     else if (ContainsLabel(label, "Core")
                              && !ContainsLabel(label, "Distance")
                              && !ContainsLabel(label, "Average")
-                             && (perCoreMax is null || reading.Value > perCoreMax.Value))
+                             && (perCoreMax is null || celsius > perCoreMax.Value))
                     {
-                        perCoreMax = reading.Value;
+                        perCoreMax = celsius;
                     }
 
                     break;
@@ -109,6 +116,45 @@ public static class HwInfoReadingMapper
     /// <summary>LabelUser（NUL 截断后）非空否则 LabelOrig。</summary>
     private static string EffectiveLabel(HwInfoReadingElement reading)
         => reading.LabelUser.Length > 0 ? reading.LabelUser : reading.LabelOrig;
+
+    /// <summary>
+    /// 温度单位归一（评审必修）：空单位/摄氏标记按 °C 原值；华氏标记换算 (F-32)×5/9；
+    /// 其余非空单位拒收（返回 false，禁瞎入库）。功耗/占用单位不在本修法范围（评审点即温度）。
+    /// </summary>
+    private static bool TryNormalizeTemperatureCelsius(HwInfoReadingElement reading, out double celsius)
+    {
+        var unit = reading.Unit.Trim();
+        if (unit.Length == 0 || IsCelsiusUnit(unit))
+        {
+            celsius = reading.Value;
+            return true;
+        }
+
+        if (IsFahrenheitUnit(unit))
+        {
+            celsius = (reading.Value - 32) * 5.0 / 9.0;
+            return double.IsFinite(celsius); // 换算结果非有限同样拒收。
+        }
+
+        celsius = 0;
+        return false;
+    }
+
+    /// <summary>摄氏标记：全形 ℃/°C 先行精确匹配；其余剥掉非 ASCII 字母（°/解码残留）后比词根。</summary>
+    private static bool IsCelsiusUnit(string unit)
+        => unit.Equals("°C", StringComparison.OrdinalIgnoreCase)
+           || unit.Equals("℃", StringComparison.Ordinal)
+           || NormalizeUnitLetters(unit) is "C" or "DEGC" or "CELSIUS";
+
+    /// <summary>华氏标记：全形 ℉/°F 先行精确匹配；其余剥掉非 ASCII 字母（°/解码残留）后比词根。</summary>
+    private static bool IsFahrenheitUnit(string unit)
+        => unit.Equals("°F", StringComparison.OrdinalIgnoreCase)
+           || unit.Equals("℉", StringComparison.Ordinal)
+           || NormalizeUnitLetters(unit) is "F" or "DEGF" or "FAHRENHEIT";
+
+    /// <summary>只保留 ASCII 字母并大写：兼容 °/℃ 外的 UTF-8/GBK 解码残留形态（如 Â°C → C）。</summary>
+    private static string NormalizeUnitLetters(string unit)
+        => new(unit.ToUpperInvariant().Where(char.IsAsciiLetter).ToArray());
 
     /// <summary>
     /// CPU 传感器过滤：按传感器名（NameUser 非空否则 NameOrig）含 CPU 判定；

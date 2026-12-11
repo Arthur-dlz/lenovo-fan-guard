@@ -961,4 +961,99 @@ public sealed class EnergyDrvFanControllerTests
         Assert.Equal(FanLevel.EcAuto, controller.CurrentLevel);
         Assert.True(controller.MaxCoolingTimedOut); // 超时事件不得被自愈吞掉。
     }
+
+    // ===== 评审必修（t14 OCR 必修-1/-3）：已 Dispose 实例惰性 + 看门狗不与挂死 IO 抢锁 =====
+
+    [Fact]
+    public void Dispose_SetLevelTickRestoreDefault_AreInert_NoDeviceWrites_NoThrow()
+    {
+        // 必修-1：SetLevel/Tick/RestoreDefault 全程不查 _disposed 时，已 Dispose 实例仍写 FAST，
+        // 且 ArmSafetyWatchdog 对已释放定时器抛 ObjectDisposedException（写 FAST 后才抛 →
+        // 风扇停 100% 无安全超时）。修法：三者入口查 _disposed 整类惰性——零设备写入、不抛。
+        // 不回归：非 Dispose 实例的全部既有行为（含 RestoreDefault 不抛且幂等）不变。
+        var time = new FakeTimeProvider();
+        var transport = new FakeEnergyDrvTransport { GetSucceeds = true, InitialMode = 0x0000BEEF };
+        var controller = new EnergyDrvFanController(transport, time);
+        controller.SetLevel(FanLevel.MaxCooling);
+        controller.Dispose();
+        transport.Calls.Clear();
+
+        Assert.Null(Record.Exception(() => controller.SetLevel(FanLevel.MaxCooling)));
+        Assert.Null(Record.Exception(controller.Tick));
+        Assert.Null(Record.Exception(controller.RestoreDefault));
+
+        Assert.Empty(transport.Calls); // 零设备写入：不写 FAST 也不写 NORMAL/DYTC。
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel); // 状态冻结不虚报。
+    }
+
+    /// <summary>FAST 写可挂死的传输：模拟设备 IO 挂死持锁场景（调用记录线程安全）。</summary>
+    private sealed class BlockingFastWriteTransport : IEnergyDrvTransport
+    {
+        public readonly ManualResetEventSlim FastWriteEntered = new(false);
+        public readonly ManualResetEventSlim ReleaseFastWrite = new(false);
+
+        private readonly object _callGate = new();
+        private readonly List<bool> _maxCoolingWrites = new();
+
+        public IReadOnlyList<bool> MaxCoolingWrites
+        {
+            get { lock (_callGate) return _maxCoolingWrites.ToArray(); }
+        }
+
+        public uint ReadMaxCoolingState() => EnergyDrvProtocol.MaxCoolingStateNormal;
+
+        public bool WriteMaxCooling(bool enabled)
+        {
+            if (enabled)
+            {
+                FastWriteEntered.Set();
+                ReleaseFastWrite.Wait(TimeSpan.FromSeconds(30)); // IO 挂死直至测试放行。
+            }
+
+            lock (_callGate)
+            {
+                _maxCoolingWrites.Add(enabled);
+            }
+
+            return true;
+        }
+
+        public uint QueryDytc() => EnergyDrvProtocol.DytcQueryResult;
+
+        public bool TryGetDytcPerformance(out uint mode)
+        {
+            mode = EnergyDrvProtocol.DytcPerformanceSetRequest;
+            return false;
+        }
+
+        public bool SetDytcPerformance(uint mode) => true;
+
+        public bool RestoreDytcPerformance(uint? initialMode) => true;
+    }
+
+    [Fact]
+    public void SafetyWatchdog_WhenSyncLockHeldByHungIo_StillFallsBackWithoutLock()
+    {
+        // 必修-3：_sync 跨阻塞设备 IO 全程持有时，SafetyWatchdogTick 抢不到锁就兜底回落失效，
+        // 直接违背「Tick 线程挂死不得永久 100% 强冷」红线。修法：TryEnter 超时走无锁紧急回落
+        // （只写 NORMAL 把风扇拉出 100%，不抛、重挂兜底）。
+        // 不回归：锁空闲时看门狗仍走既有锁内同构路径（既有 SafetyWatchdog_* 用例不变）。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport();
+        var controller = new EnergyDrvFanController(transport, time);
+
+        var setLevelTask = Task.Run(() => controller.SetLevel(FanLevel.MaxCooling));
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5))); // IO 已挂死且 _sync 被持有。
+
+        time.Now += TimeSpan.FromHours(3);
+        Assert.Null(Record.Exception(() => time.Timer!.Fire())); // 看门狗不得被锁死/不得抛。
+
+        Assert.Contains(false, transport.MaxCoolingWrites); // 无锁紧急兜底写了 NORMAL。
+        Assert.NotEqual(Timeout.InfiniteTimeSpan, time.Timer.Due); // 重挂兜底（防挂死写落地回 FAST）。
+
+        transport.ReleaseFastWrite.Set(); // 放行挂死 IO，收尾。
+        Assert.True(setLevelTask.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Null(Record.Exception(() => setLevelTask.GetAwaiter().GetResult()));
+        controller.Dispose();
+    }
 }

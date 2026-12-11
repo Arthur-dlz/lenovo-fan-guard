@@ -244,4 +244,106 @@ public sealed class HwInfoReadingMapperTests
         Assert.Null(snapshot.CpuUsagePercent);
         Assert.False(snapshot.IsThermalThrottling);
     }
+
+    // ===== 评审必修（t14 OCR 必修-2）：Unit 校验/换算——华氏度不得按摄氏度入库 =====
+
+    [Fact]
+    public void TryMap_FahrenheitTemperatureUnit_ConvertsToCelsius()
+    {
+        // 150°F 按 150°C 入库会让 Auto 策略恒判高温强冷——必须换算成 65.56°C。
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 150.0, unit: "°F"),
+        };
+
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal((150.0 - 32) * 5 / 9, snapshot!.CpuPackageTemperatureCelsius!.Value, 9);
+    }
+
+    [Theory]
+    [InlineData("F")]
+    [InlineData("℉")]
+    [InlineData("degF")]
+    [InlineData("fahrenheit")]
+    public void TryMap_FahrenheitUnitVariants_AlsoConvertToCelsius(string unit)
+    {
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 32.0, unit: unit),
+        };
+
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(0.0, snapshot!.CpuPackageTemperatureCelsius!.Value, 9);
+    }
+
+    [Fact]
+    public void TryMap_CoreTemperaturesInFahrenheit_AlsoConverted()
+    {
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "CPU Core #0", "Core #0", 122.0, unit: "°F"), // 50°C
+            Reading(HwInfoReadingType.Temp, "CPU Core #1", "Core #1", 212.0, unit: "°F"), // 100°C
+        };
+
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
+
+        Assert.NotNull(snapshot);
+        // 各 Core 温度取最大（换算后 100°C）；若未换算会交 212「°C」——恒判高温强冷的病灶。
+        Assert.Equal(100.0, snapshot!.MaxCoreTemperatureCelsius!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData("K")]
+    [InlineData("RPM")]
+    [InlineData("totally-unknown")]
+    public void TryMap_TemperatureWithUnknownNonEmptyUnit_Rejected(string unit)
+    {
+        // 非 °C 且非华氏可换算的温度单位：拒收禁瞎入库（字段留 null，全 miss 交 null 快照）。
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 55.0, unit: unit),
+        };
+
+        Assert.Null(HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("°C")]
+    [InlineData("℃")]
+    [InlineData("degC")]
+    public void TryMap_CelsiusOrEmptyUnit_RemainsAsIs(string unit)
+    {
+        // 空单位按 °C 兼容既有口径；显式摄氏标记原值入库（不回归既有用例口径）。
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Temp, "CPU Package", "Package", 55.5, unit: unit),
+        };
+
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(55.5, snapshot!.CpuPackageTemperatureCelsius);
+    }
+
+    [Fact]
+    public void TryMap_PowerAndUsageUnits_NeverConvertedOrRejected()
+    {
+        // 修法范围仅温度（评审点即「非 °C 温度读数」）：功耗/占用单位不换算不拒收，不回归。
+        var readings = new[]
+        {
+            Reading(HwInfoReadingType.Power, "CPU Package Power", "Package Power", 28.3, unit: "W"),
+            Reading(HwInfoReadingType.Usage, "CPU Total", "Total", 42.5, unit: "%"),
+        };
+
+        var snapshot = HwInfoReadingMapper.TryMap(CpuSensors, readings, TelemetrySource.HwInfo);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(28.3, snapshot!.PackagePowerWatts);
+        Assert.Equal(42.5, snapshot.CpuUsagePercent);
+    }
 }
