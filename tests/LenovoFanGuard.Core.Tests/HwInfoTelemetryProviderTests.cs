@@ -183,13 +183,37 @@ public sealed class HwInfoTelemetryProviderTests
     }
 
     [Fact]
-    public void TryRead_WhenPollTimeInFuture_NegativeAge_NotFresh()
+    public void TryRead_WhenPollTimeInFutureWithinTolerance_Fresh()
     {
-        // 负龄期（时钟回拨/不可信）不判新鲜，直接 false 留痕：
-        // 块内 PollTime 比 now（基准+30s）再超前 60s → 龄期 -30s。
-        var (provider, _, _) = Create(
-            FreshBlock(1_800_000_060),
-            pollTimeUnixSeconds: 1_800_000_000);
+        // t14f 必修-2②：poll_time 超前 8h（本地纪元秒场景）在 24h 容差内 → 钳 0 龄期，判新鲜。
+        // 此场景必须不发生通路永不启用（温度照旧 n/a）。
+        var baseUnix = 1_800_000_000L;
+        var clockNow = baseUnix + 30;
+        var pollTime = clockNow + 8 * 3600; // 超前 8h
+        var source = new FakeHwInfoSharedMemorySource { Bytes = FreshBlock(pollTime) };
+        var clock = new FakeClock { Now = DateTimeOffset.FromUnixTimeSeconds(clockNow) };
+        var provider = new HwInfoTelemetryProvider(
+            source,
+            new HwInfoFreshness(TimeSpan.FromSeconds(60)),
+            () => clock.Now);
+
+        Assert.True(provider.TryRead(out var snapshot));
+        Assert.NotNull(snapshot);
+    }
+
+    [Fact]
+    public void TryRead_WhenPollTimeFarFuture_Rejected()
+    {
+        // t14f 必修-2②：poll_time 超前 25h 超 24h 容差 → 拒收『龄期不可信』。
+        var baseUnix = 1_800_000_000L;
+        var clockNow = baseUnix + 30;
+        var pollTime = clockNow + 25 * 3600; // 超前 25h
+        var source = new FakeHwInfoSharedMemorySource { Bytes = FreshBlock(pollTime) };
+        var clock = new FakeClock { Now = DateTimeOffset.FromUnixTimeSeconds(clockNow) };
+        var provider = new HwInfoTelemetryProvider(
+            source,
+            new HwInfoFreshness(TimeSpan.FromSeconds(60)),
+            () => clock.Now);
 
         Assert.False(provider.TryRead(out var snapshot));
         Assert.Null(snapshot);

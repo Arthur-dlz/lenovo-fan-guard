@@ -16,7 +16,6 @@ public sealed class HwInfoTelemetryProvider : ITelemetryProvider, IDisposable
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly object _gate = new();
 
-    private byte[]? _previousBytes;
     private bool _disposed;
 
     /// <summary>最近一次失败原因（诊断留痕；成功不清除，供 UI『传感器状态』/诊断查证）。</summary>
@@ -67,12 +66,8 @@ public sealed class HwInfoTelemetryProvider : ITelemetryProvider, IDisposable
                     return Fail("共享内存解析失败（签名/版本/越界）");
                 }
 
-                var bytesUnchanged = _previousBytes is { } previous
-                                     && previous.AsSpan().SequenceEqual(bytes);
-                _previousBytes = bytes;
-
                 if (!_freshness.IsFresh(
-                        data.PollTimeValid, data.PollTime, bytesUnchanged, _utcNow(), out var staleReason))
+                        data.PollTimeValid, data.PollTime, _utcNow(), out var staleReason))
                 {
                     return Fail(staleReason ?? "HWiNFO 停更");
                 }
