@@ -296,8 +296,23 @@ public sealed class EnergyDrvFanController : IFanController
 
             if (now - _lastMaxRefresh >= MaxCoolingRefreshInterval)
             {
+                // t14f 必修-1：续保双写补紧急代数守卫（与 SetLevel :190-198、到期分支 :285-286 同构）。
+                // 竞态：设备挂死→续保双写拖慢→RestoreDefault/Dispose 撞 250ms TryEnter 超时走无锁
+                // 写 NORMAL→续保的 FAST 最后落地→_currentLevel 卡 MaxCooling、Dispose 不再写→
+                // 进程退出风扇留 100%（24×7/强冷限时红线）。
+                // 写前后比对紧急回落代数，期间发生回落即写 NORMAL 兜底（RestoreDefaultCore 不抛），
+                // 超时置位如实暴露，跳过 _lastMaxRefresh 更新（不给挂死写续命）。
+                // EnsureWrite 中途抛出时跳过收尾比对（FAST 未落地无 100% 风险），维持既有抛出契约。
+                var generationBeforeRefresh = Volatile.Read(ref _emergencyGeneration);
                 EnsureWrite(_transport.WriteMaxCooling(false), "强冷续保写 NORMAL");
                 EnsureWrite(_transport.WriteMaxCooling(true), "强冷续保写 FAST");
+                if (Volatile.Read(ref _emergencyGeneration) != generationBeforeRefresh)
+                {
+                    RestoreDefaultCore();
+                    _maxCoolingTimedOut = true;
+                    return;
+                }
+
                 _lastMaxRefresh = now;
             }
 

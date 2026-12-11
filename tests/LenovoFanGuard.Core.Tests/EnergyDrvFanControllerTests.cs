@@ -992,8 +992,12 @@ public sealed class EnergyDrvFanControllerTests
         public readonly ManualResetEventSlim FastWriteEntered = new(false);
         public readonly ManualResetEventSlim ReleaseFastWrite = new(false);
 
+        /// <summary>第 N 次 FAST 写挂死（1-based，默认 1 保持既有单-FAST 用例语义）。</summary>
+        public int HangOnFastWriteNumber { get; set; } = 1;
+
         private readonly object _callGate = new();
         private readonly List<bool> _maxCoolingWrites = new();
+        private int _fastWriteCount;
 
         public IReadOnlyList<bool> MaxCoolingWrites
         {
@@ -1006,8 +1010,14 @@ public sealed class EnergyDrvFanControllerTests
         {
             if (enabled)
             {
-                FastWriteEntered.Set();
-                ReleaseFastWrite.Wait(TimeSpan.FromSeconds(30)); // IO 挂死直至测试放行。
+                // 仅真正挂死的第 N 次 FAST 写置位 FastWriteEntered（t14f 必修-1 堵缺口-2：
+                // SetLevel 的 FAST#1 不挂不置位，避免竞态线程过早启动）。
+                var count = Interlocked.Increment(ref _fastWriteCount);
+                if (count == HangOnFastWriteNumber)
+                {
+                    FastWriteEntered.Set();
+                    ReleaseFastWrite.Wait(TimeSpan.FromSeconds(30)); // IO 挂死直至测试放行。
+                }
             }
 
             lock (_callGate)
@@ -1165,5 +1175,71 @@ public sealed class EnergyDrvFanControllerTests
         transport.ReleaseFastWrite.Set();
         Assert.True(setLevelTask.Wait(TimeSpan.FromSeconds(5)));
         controller.Dispose();
+    }
+
+    // ===== t14f 必修-1：TickCore 8.95s 续保双写补紧急代数守卫 =====
+
+    [Fact]
+    public void TickCore_RefreshDoubleWrite_EmergencyFallbackDuringHungFastWrite_DoesNotLeaveFastOnDisposeRace()
+    {
+        // t14f 必修-1：TickCore 8.95s 续保双写（NORMAL→FAST，:299-300）的 FAST 写挂死后落地，
+        // 不得覆盖无锁紧急回落的 NORMAL——_currentLevel 卡 MaxCooling、Dispose 不再写 →
+        // 进程退出风扇留 100%（正是代数守卫要守的 24×7/强冷限时红线）。
+        // 修法：续保双写前后比对紧急回落代数（Volatile.Read(_emergencyGeneration)），
+        // 不匹配→RestoreDefaultCore()+置 _maxCoolingTimedOut+跳过 _lastMaxRefresh（与 SetLevel :190-198 同款）。
+        // 不回归：SetLevel 代数守卫（3ccd661）、限时拿锁/超时无锁写 NORMAL（9d74e50a）。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport { HangOnFastWriteNumber = 2 };
+        var controller = new EnergyDrvFanController(transport, time);
+
+        controller.SetLevel(FanLevel.MaxCooling); // FAST#1 不挂（HangOnFastWriteNumber=2）。
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+
+        time.Now += TimeSpan.FromSeconds(9); // 超过 8.95s 续保间隔。
+
+        var tickTask = Task.Run(() => controller.Tick());
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5))); // 续保 FAST#2 挂死，持 _sync。
+
+        var disposeTask = Task.Run(() => controller.Dispose());
+        Assert.True(disposeTask.Wait(TimeSpan.FromSeconds(5))); // 250ms TryEnter 超时无锁路径，持锁期间完成。
+        Assert.Null(Record.Exception(() => disposeTask.GetAwaiter().GetResult()));
+        Assert.Contains(false, transport.MaxCoolingWrites); // 放行前：无锁紧急 NORMAL 已落地。
+
+        transport.ReleaseFastWrite.Set(); // 放行挂死 FAST 写。
+        Assert.True(tickTask.Wait(TimeSpan.FromSeconds(5)));
+
+        Assert.False(transport.MaxCoolingWrites[^1]); // 守卫收尾写 NORMAL，末位不得是挂死 FAST。
+        Assert.True(controller.MaxCoolingTimedOut); // 超时如实置位（与 SetLevel 守卫同款）。
+        Assert.Null(controller.RemainingMaxCoolingTime); // 不得留强冷倒计时。
+    }
+
+    [Fact]
+    public void TickCore_RefreshDoubleWrite_EmergencyFallbackDuringHungFastWrite_DoesNotLeaveFastOnRestoreDefaultRace()
+    {
+        // 同上，竞态方为 RestoreDefault（急停钩子/遥测失效兜底路径）：挂死续保 FAST 落地
+        // 不得覆盖无锁回落的 NORMAL，守卫收尾写回 NORMAL 防退出留 100%。
+        var time = new FakeTimeProvider();
+        var transport = new BlockingFastWriteTransport { HangOnFastWriteNumber = 2 };
+        var controller = new EnergyDrvFanController(transport, time);
+
+        controller.SetLevel(FanLevel.MaxCooling);
+        Assert.Equal(FanLevel.MaxCooling, controller.CurrentLevel);
+
+        time.Now += TimeSpan.FromSeconds(9);
+
+        var tickTask = Task.Run(() => controller.Tick());
+        Assert.True(transport.FastWriteEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        var restoreTask = Task.Run(() => controller.RestoreDefault());
+        Assert.True(restoreTask.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Null(Record.Exception(() => restoreTask.GetAwaiter().GetResult()));
+        Assert.Contains(false, transport.MaxCoolingWrites); // 放行前：无锁 NORMAL 已落地。
+
+        transport.ReleaseFastWrite.Set();
+        Assert.True(tickTask.Wait(TimeSpan.FromSeconds(5)));
+
+        Assert.False(transport.MaxCoolingWrites[^1]); // 末位必须是守卫回落 NORMAL。
+        Assert.True(controller.MaxCoolingTimedOut);
+        Assert.Null(controller.RemainingMaxCoolingTime);
     }
 }
