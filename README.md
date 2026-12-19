@@ -12,14 +12,21 @@ fully testable Core layer.
 
 ## 当前状态
 
-v1.0 应用层已落地：
+v1.0 应用层已落地，v1.1 增量改进（t15–t18）已合入当前分支：
 
 - 三级护轴承：EC 自主（NORMAL）/ DYTC 性能档（`0x0012B001`）/ 强冷满转（FAST + 8.95s 续保）
 - 托盘三模式（Auto / ForceMax / Normal）、动态温度图标、仪表盘实时数据与阈值设置
 - 纯黑护屏（与挂机护航联动）、开机静默自启（计划任务 `LenovoFanGuard-Autostart`）
 - 强冷安全超时（默认 3 小时，可配 2–4 小时）与超时/降级托盘提示
 - 退出兜底：正常退出、关机/注销、未捕获异常均强制回落 `NORMAL(0)`；单实例互斥 + UAC 清单
-- CI（build + test，`v*` tag 自动发布 win-x64 单文件 exe）
+- CI（build + test，`v*` tag 自动发布 win-x64 轻量版单文件 exe）
+
+### v1.1 亮点（t15–t18）
+
+- **PawnIO 诊断与引导（t15）**：`LibreHardwareMonitorLib` 0.9.6 读取真实 CPU 温度依赖 PawnIO 驱动（实测 `namazso.PawnIO` `2.2.0`，可通过 `winget install namazso.PawnIO` 安装）；新增诊断状态 Seam、中文引导文案、CLI 诊断输出与仪表盘可调布局。
+- **仪表盘快捷模式与护航提示（t16）**：仪表盘新增显性挂机护航开关、状态风险提示条与模式快捷切换。
+- **滚动本地 JSONL 运行日志（t17）**：日志落盘 `%LocalAppData%\LenovoFanGuard\logs`，带 reparse point 防护与托盘/仪表盘「打开日志目录」入口。
+- **轻量版默认发布（t18）**：默认改为 framework-dependent 单文件（`--self-contained false`），体积从历史自包含版的 `121,008,974` bytes（~115.4 MiB，`docs/t9-发布验证记录.md`）降至 `5,134,516` bytes（~4.90 MiB，减少 95.76%）。
 
 ### 已知缺口（如实标注，不宣称已完成）
 
@@ -40,11 +47,14 @@ v1.0 应用层已落地：
 
 ### 直接使用 Release exe
 
-1. 从 GitHub Releases 下载 `LenovoFanGuard.App.exe`（win-x64 自包含单文件）。
+1. 从 GitHub Releases 下载 `LenovoFanGuard.App.exe`（默认 **轻量版 / framework-dependent** win-x64 单文件，约 4.90 MiB / 5.13 MB，相较历史自包含版 `121,008,974` bytes / ~115.4 MiB 减少 95.76%）。
+   - **前置依赖**：目标机需安装 **.NET 10 Windows Desktop Runtime**（开发机实测为 `10.0.16`）。
+   - 温度读取建议安装 PawnIO 驱动：`winget install namazso.PawnIO`（开发机实测 `2.2.0`）。
 2. 右键「以管理员身份运行」。程序清单要求管理员权限（读取 CPU 温度需要
    LibreHardwareMonitor），每次启动会出现 UAC 确认。
 3. 启动后驻留系统托盘：右键菜单可切换 Auto / ForceMax / Normal、开关后台挂机护航、
-   打开纯黑护屏与仪表盘、设置强冷安全超时、注册/移除「开机静默自启（管理员）」。
+   打开纯黑护屏与仪表盘、打开运行日志目录（`%LocalAppData%\LenovoFanGuard\logs`）、设置强冷安全超时、
+   注册/移除「开机静默自启（管理员）」。
    注册自启要求可执行文件位于管理员目录（如 Program Files）；用户可写目录（如 Downloads
    便携解压）会被拒绝——防止中完整性用户替换 exe 后以管理员令牌运行。
 4. 退出请在托盘菜单选择「退出」，程序会把风扇强制回落 `NORMAL(0)`。
@@ -61,20 +71,33 @@ dotnet test LenovoFanGuard.sln -c Release --no-build
 （托盘/护屏/仪表盘/计划任务）没有自动化 UI 测试，`dotnet test LenovoFanGuard.sln` 的实际覆盖
 是 Core 层 + CLI 解析，与 CI 的 Test 步骤口径一致。
 
-本地发布 win-x64 单文件（产物输出到仓库外构建目录，不入库；命令中的 `-o` 即产物路径）：
+本地发布默认 win-x64 **轻量版（framework-dependent）** 单文件（产物输出到仓库外构建目录，不入库；命令中的 `-o` 即产物路径）：
+
+```bash
+dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj \
+  -c Release -r win-x64 --self-contained false \
+  -p:PublishSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:PublishTrimmed=false \
+  -p:DebugType=None -p:DebugSymbols=false \
+  -o D:/3-huancun/lenovo-fan-guard-build/v1.1-lite
+```
+
+如需在**未安装 .NET 10 Windows Desktop Runtime** 的机器上独立运行，可改用自包含发布（体积较大，可选加 `-p:EnableCompressionInSingleFile=true` 压缩）：
 
 ```bash
 dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj \
   -c Release -r win-x64 --self-contained true \
   -p:PublishSingleFile=true \
   -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:EnableCompressionInSingleFile=true \
   -p:PublishTrimmed=false \
   -p:DebugType=None -p:DebugSymbols=false \
-  -o D:/3-huancun/lenovo-fan-guard-build/publish
+  -o D:/3-huancun/lenovo-fan-guard-build/v1.1-self-contained
 ```
 
-运行时要求：.NET 10 SDK（开发）/ .NET 10 Windows Desktop Runtime（运行源码构建版）。
-`LibreHardwareMonitorLib` 读取真实 CPU 温度/功耗需要管理员权限；普通权限下自动降级为
+运行时要求：.NET 10 SDK（开发）/ .NET 10 Windows Desktop Runtime（运行默认轻量版与源码构建版，开发机实测 `10.0.16`）。
+`LibreHardwareMonitorLib` 读取真实 CPU 温度/功耗需要管理员权限（及 PawnIO 驱动）；普通权限下自动降级为
 `GetSystemTimes` CPU 占用率兜底触发。
 
 ### 命令行实机验证工具
@@ -124,7 +147,8 @@ dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
 - [实机实测补充约束（优先）](docs/实机实测补充约束-2026-12-06.md)
 - [t5 实机验证记录（EnergyDrv / DYTC / CLI）](docs/t5-实机验证记录.md)
 - [硬件协议](docs/HARDWARE-PROTOCOL.md)
-- [发布验证记录（t9）](docs/t9-发布验证记录.md)
+- [发布验证记录（t9 自包含基线）](docs/t9-发布验证记录.md)
+- [轻量发布验证记录（t18）](docs/t18-轻量发布验证记录.md)
 - [ADR 001：EnergyDrv 而非直写 EC](docs/ADR/001-energy-drv-over-ec.md)
 - [ADR 002：.NET WinForms + LibreHardwareMonitorLib](docs/ADR/002-dotnet-winforms.md)
 

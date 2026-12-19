@@ -53,13 +53,15 @@ jobs:
           }
           "VERSION=$version" >> $env:GITHUB_ENV
           Write-Host "publish version: $version"
-      - name: Publish single-file win-x64
-        # LibreHardwareMonitorLib 带 win-x64 原生库：必须 IncludeNativeLibrariesForSelfExtract，
-        # 且 PublishTrimmed=false（LHM 反射/COM 不能被裁剪）；去掉 pdb 保证单文件断言稳定。
+      - name: Publish single-file win-x64 (framework-dependent lite)
+        # 默认发布轻量版（--self-contained false），目标机需安装 .NET 10 Windows Desktop Runtime。
+        # LibreHardwareMonitorLib 依赖 win-x64 原生库（如 MonoPosixHelper.dll / libMonoPosixHelper.dll）：
+        # 必须 IncludeNativeLibrariesForSelfExtract=true 使其随单文件自解压，保持输出目录仅 1 个 exe；
+        # PublishTrimmed=false（LHM 反射/COM 不能被裁剪）；去掉 pdb 保证单文件断言稳定。
         # -p:Version 用 tag 版本覆盖默认 1.0.0，产物文件属性可追溯。
         run: >
           dotnet publish src/LenovoFanGuard.App/LenovoFanGuard.App.csproj
-          -c Release -r win-x64 --self-contained true
+          -c Release -r win-x64 --self-contained false
           -p:PublishSingleFile=true
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:PublishTrimmed=false
@@ -70,6 +72,11 @@ jobs:
       - name: Assert single exe
         shell: pwsh
         run: |
+          $allFiles = @(Get-ChildItem out/win-x64 -Recurse -File)
+          if ($allFiles.Count -ne 1) {
+            $allFiles | Format-Table Name, Length | Out-String | Write-Host
+            throw "期望发布目录恰好 1 个文件，实际 $($allFiles.Count) 个"
+          }
           $exes = @(Get-ChildItem out/win-x64 -Filter *.exe -File)
           if ($exes.Count -ne 1) {
             Get-ChildItem out/win-x64 | Format-Table Name, Length | Out-String | Write-Host
