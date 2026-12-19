@@ -81,7 +81,8 @@ internal sealed class DashboardForm : Form
         MaximizeBox = true;
         MinimizeBox = true;
         // t15/t16：为快捷控制与护航、诊断提示及后续 t17 面板预留可调窗口尺寸与根容器 AutoScroll。
-        ClientSize = new Size(700, 780);
+        // 三面板均 AutoSize，默认尺寸一次完整展示所有行且无内层裁切/双滚动条。
+        ClientSize = new Size(740, 840);
         MinimumSize = new Size(600, 560);
 
         var root = new TableLayoutPanel
@@ -93,8 +94,8 @@ internal sealed class DashboardForm : Form
             AutoScroll = true,
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 42f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         root.Controls.Add(BuildQuickControlPanel(), 0, 0);
         root.Controls.Add(BuildDataPanel(), 0, 1);
@@ -198,8 +199,8 @@ internal sealed class DashboardForm : Form
         {
             Text = "运行日志",
             AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 6, 12, 2),
+            Anchor = AnchorStyles.Top | AnchorStyles.Left,
+            Margin = new Padding(0, 8, 12, 2),
             Font = _modeFontRegular,
         };
         var logFlow = new FlowLayoutPanel
@@ -224,7 +225,7 @@ internal sealed class DashboardForm : Form
             Text = "JSONL 自动轮转；降频“否”仅表示传感器未上报 >0",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 5, 0, 0),
+            Margin = new Padding(0, 4, 0, 0),
             Font = _modeFontRegular,
             ForeColor = Color.DimGray,
         };
@@ -278,13 +279,21 @@ internal sealed class DashboardForm : Form
 
     private Control BuildDataPanel()
     {
-        var group = new GroupBox { Text = "实时数据", Dock = DockStyle.Fill };
+        var group = new GroupBox
+        {
+            Text = "实时数据",
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 0, 8),
+        };
         var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            Padding = new Padding(10),
-            AutoScroll = true,
+            Padding = new Padding(10, 8, 10, 10),
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
@@ -335,14 +344,21 @@ internal sealed class DashboardForm : Form
 
     private Control BuildSettingsPanel()
     {
-        var group = new GroupBox { Text = "阈值设置（修改即生效并保存）", Dock = DockStyle.Fill };
+        var group = new GroupBox
+        {
+            Text = "阈值设置（修改即生效并保存）",
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 0, 4),
+        };
         var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 3,
-            Padding = new Padding(10),
-            // B-1：设置网格加 AutoScroll，矮 DPI/大字体下设置行+状态行整体可滚动，不裁切。
-            AutoScroll = true,
+            Padding = new Padding(10, 8, 10, 18),
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110f));
@@ -386,7 +402,9 @@ internal sealed class DashboardForm : Form
         _saveStatus = new Label
         {
             Text = "尚未修改",
+            AutoSize = true,
             Dock = DockStyle.Fill,
+            Margin = new Padding(3, 6, 3, 6),
             TextAlign = ContentAlignment.MiddleLeft,
             Font = new Font("Segoe UI", 9f),
             ForeColor = Color.DimGray,
