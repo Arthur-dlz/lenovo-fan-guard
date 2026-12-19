@@ -36,6 +36,7 @@ internal sealed class DashboardForm : Form
     private readonly Func<bool> _applyConfig;
     private readonly Func<ThermalMode, bool> _setMode;
     private readonly Action _toggleSleepGuard;
+    private readonly Action _openLogDirectory;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly Dictionary<string, Label> _valueLabels = new();
     private readonly Dictionary<ThermalMode, Button> _modeButtons = new();
@@ -57,19 +58,22 @@ internal sealed class DashboardForm : Form
         ThermalPolicyConfig config,
         Func<bool> applyConfig,
         Func<ThermalMode, bool> setMode,
-        Action toggleSleepGuard)
+        Action toggleSleepGuard,
+        Action openLogDirectory)
     {
         ArgumentNullException.ThrowIfNull(dataProvider);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(applyConfig);
         ArgumentNullException.ThrowIfNull(setMode);
         ArgumentNullException.ThrowIfNull(toggleSleepGuard);
+        ArgumentNullException.ThrowIfNull(openLogDirectory);
 
         _dataProvider = dataProvider;
         _config = config;
         _applyConfig = applyConfig;
         _setMode = setMode;
         _toggleSleepGuard = toggleSleepGuard;
+        _openLogDirectory = openLogDirectory;
 
         Text = "LenovoFanGuard 仪表盘";
         StartPosition = FormStartPosition.CenterScreen;
@@ -124,11 +128,12 @@ internal sealed class DashboardForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            RowCount = 3,
+            RowCount = 4,
             Padding = new Padding(10, 6, 10, 8),
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -188,6 +193,45 @@ internal sealed class DashboardForm : Form
         };
         grid.Controls.Add(_sleepGuardBanner, 0, 2);
         grid.SetColumnSpan(_sleepGuardBanner, 2);
+
+        var logTitle = new Label
+        {
+            Text = "运行日志",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 6, 12, 2),
+            Font = _modeFontRegular,
+        };
+        var logFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            WrapContents = true,
+            Margin = new Padding(0, 4, 0, 0),
+        };
+        var openLogButton = new Button
+        {
+            Text = "打开日志目录",
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 10, 0),
+            Font = _modeFontRegular,
+        };
+        openLogButton.Click += (_, _) => _openLogDirectory();
+        var logNote = new Label
+        {
+            Text = "JSONL 自动轮转；降频“否”仅表示传感器未上报 >0",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 5, 0, 0),
+            Font = _modeFontRegular,
+            ForeColor = Color.DimGray,
+        };
+        logFlow.Controls.Add(openLogButton);
+        logFlow.Controls.Add(logNote);
+        grid.Controls.Add(logTitle, 0, 3);
+        grid.Controls.Add(logFlow, 1, 3);
 
         group.Controls.Add(grid);
         return group;

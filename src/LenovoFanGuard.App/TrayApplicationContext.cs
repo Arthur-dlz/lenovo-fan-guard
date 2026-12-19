@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using LenovoFanGuard.Core.Control;
+using LenovoFanGuard.Core.Diagnostics;
 using LenovoFanGuard.Core.Hardware;
 using LenovoFanGuard.Core.Persistence;
 using LenovoFanGuard.Core.Power;
@@ -28,6 +30,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly CpuUsageEnrichingProvider _telemetry;
     private readonly ExecutionStateSleepGuard _sleepGuard;
     private readonly AutoThermalPolicy _policy;
+    private readonly RollingJsonlLogWriter _runtimeLog;
     private NotifyIcon _notifyIcon = null!;
     private ContextMenuStrip _menu = null!;
     private ToolStripMenuItem _currentModeItem = null!;
@@ -91,6 +94,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             new FallbackTelemetryProvider(_hwinfo, new SystemTimesTelemetryProvider())));
         _sleepGuard = new ExecutionStateSleepGuard();
         _policy = new AutoThermalPolicy(_config);
+        _runtimeLog = new RollingJsonlLogWriter();
 
         BuildTray();
 
@@ -273,6 +277,30 @@ internal sealed class TrayApplicationContext : ApplicationContext
         EvaluateAutoPolicy();
         RefreshTray();
         UpdateMenuState();
+        WriteRuntimeLogEntry();
+    }
+
+    private void WriteRuntimeLogEntry()
+    {
+        TelemetrySnapshot? snapshot;
+        lock (_snapshotGate)
+        {
+            snapshot = _latestSnapshot;
+        }
+
+        _runtimeLog.Write(new RuntimeLogEntry(
+            TimestampUtc: DateTimeOffset.UtcNow,
+            CpuPackageTempC: snapshot?.CpuPackageTemperatureCelsius,
+            MaxCoreTempC: snapshot?.MaxCoreTemperatureCelsius,
+            PackagePowerW: snapshot?.PackagePowerWatts,
+            CpuUsagePercent: snapshot?.CpuUsagePercent,
+            IsThermalThrottling: snapshot?.IsThermalThrottling ?? false,
+            FanLevel: _controller.CurrentLevel.ToString(),
+            Mode: _config.Mode.ToString(),
+            SleepGuardActive: _sleepGuard.IsActive,
+            BlackoutTemporary: _blackoutTemporarySleepGuard,
+            TelemetrySource: snapshot?.Source.ToString() ?? "None",
+            ProbeDiagnosticState: _lhm.DiagnosticState.ToString()));
     }
 
     private void HandleSafetyTimeout()
@@ -883,10 +911,55 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _config,
             OnDashboardConfigChanged,
             TrySetMode,
-            ToggleSleepGuard);
+            ToggleSleepGuard,
+            OpenLogDirectory);
         _dashboard = form;
         form.FormClosed += (_, _) => _dashboard = null;
         form.Show();
+    }
+
+    private void OpenLogDirectory()
+    {
+        try
+        {
+            var normalizedDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_runtimeLog.LogDirectory));
+            bool RejectIfReparsePoint()
+            {
+                if (RollingJsonlLogWriter.IsReparsePoint(normalizedDir))
+                {
+                    ShowBalloon("无法打开日志目录", "检测到日志目录为重解析点（符号链接/联接点），已拒绝打开。", ToolTipIcon.Warning);
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (Directory.Exists(normalizedDir) && RejectIfReparsePoint())
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(normalizedDir);
+            if (RejectIfReparsePoint())
+            {
+                return;
+            }
+
+            var explorerPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "explorer.exe");
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = explorerPath,
+                UseShellExecute = false,
+            };
+            startInfo.ArgumentList.Add(normalizedDir);
+            using var _ = Process.Start(startInfo);
+        }
+        catch (Exception ex)
+        {
+            ShowBalloon("打开日志目录失败", ex.Message, ToolTipIcon.Warning);
+        }
     }
 
     private DashboardData BuildDashboardData()
@@ -1101,6 +1174,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
         catch
         {
             // 定时器可能已释放。
+        }
+
+        try
+        {
+            _runtimeLog.Dispose();
+        }
+        catch
+        {
+            // 日志写入器收尾 best-effort。
         }
 
         try
