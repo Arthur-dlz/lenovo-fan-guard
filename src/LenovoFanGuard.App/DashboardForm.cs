@@ -1,5 +1,6 @@
 using LenovoFanGuard.Core.Control;
 using LenovoFanGuard.Core.Hardware;
+using LenovoFanGuard.Core.Power;
 using LenovoFanGuard.Core.Telemetry;
 
 namespace LenovoFanGuard.App;
@@ -15,11 +16,16 @@ internal sealed record DashboardData(
     bool TelemetryFallenBack,
     bool TimeoutNotified,
     string? ProbeError,
-    ProbeDiagnosticState DiagnosticState = ProbeDiagnosticState.Ok);
+    ProbeDiagnosticState DiagnosticState = ProbeDiagnosticState.Ok,
+    bool SleepGuardActive = false,
+    bool BlackoutTemporarySleepGuard = false,
+    bool SleepGuardConfigEnabled = false,
+    bool BlackoutActive = false);
 
 /// <summary>
-/// 仪表盘：左侧实时数据（封装温度/最高核心/功耗/占用/降频/档位/强冷剩余/来源），
-/// 右侧阈值设置（高温/低温/迟滞/CPU 占用阈值）。数据只读托盘快照，绝不直接读硬件；
+/// 仪表盘：顶部快捷控制与护航（三模式切换 + 后台挂机护航开关 + S0 风险提示），
+/// 中部实时数据（封装温度/最高核心/功耗/占用/降频/档位/强冷剩余/来源），
+/// 底部阈值设置（高温/低温/迟滞/CPU 占用阈值）。数据只读托盘快照，绝不直接读硬件；
 /// 阈值改动写共享 <see cref="ThermalPolicyConfig"/> 后由托盘回调 ThermalPolicyConfigSanitizer.Sanitize+Save，
 /// 再从配置回填控件，保证界面显示与实际生效值一致。
 /// </summary>
@@ -28,8 +34,15 @@ internal sealed class DashboardForm : Form
     private readonly Func<DashboardData> _dataProvider;
     private readonly ThermalPolicyConfig _config;
     private readonly Func<bool> _applyConfig;
+    private readonly Func<ThermalMode, bool> _setMode;
+    private readonly Action _toggleSleepGuard;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly Dictionary<string, Label> _valueLabels = new();
+    private readonly Dictionary<ThermalMode, Button> _modeButtons = new();
+    private Font _modeFontRegular = null!;
+    private Font _modeFontBold = null!;
+    private CheckBox _sleepGuardToggle = null!;
+    private Label _sleepGuardBanner = null!;
     private NumericUpDown _highTemperature = null!;
     private NumericUpDown _lowTemperature = null!;
     private NumericUpDown _highDwell = null!;
@@ -42,38 +55,46 @@ internal sealed class DashboardForm : Form
     public DashboardForm(
         Func<DashboardData> dataProvider,
         ThermalPolicyConfig config,
-        Func<bool> applyConfig)
+        Func<bool> applyConfig,
+        Func<ThermalMode, bool> setMode,
+        Action toggleSleepGuard)
     {
         ArgumentNullException.ThrowIfNull(dataProvider);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(applyConfig);
+        ArgumentNullException.ThrowIfNull(setMode);
+        ArgumentNullException.ThrowIfNull(toggleSleepGuard);
 
         _dataProvider = dataProvider;
         _config = config;
         _applyConfig = applyConfig;
+        _setMode = setMode;
+        _toggleSleepGuard = toggleSleepGuard;
 
         Text = "LenovoFanGuard 仪表盘";
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = true;
-        // t15：为诊断提示及后续 t16/t17 面板预留可调窗口尺寸与根容器 AutoScroll。
-        ClientSize = new Size(680, 720);
+        // t15/t16：为快捷控制与护航、诊断提示及后续 t17 面板预留可调窗口尺寸与根容器 AutoScroll。
+        ClientSize = new Size(700, 780);
         MinimumSize = new Size(600, 560);
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Padding = new Padding(12),
             AutoScroll = true,
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 60f));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 40f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 42f));
 
-        root.Controls.Add(BuildDataPanel(), 0, 0);
-        root.Controls.Add(BuildSettingsPanel(), 0, 1);
+        root.Controls.Add(BuildQuickControlPanel(), 0, 0);
+        root.Controls.Add(BuildDataPanel(), 0, 1);
+        root.Controls.Add(BuildSettingsPanel(), 0, 2);
         Controls.Add(root);
 
         SyncFromConfig();
@@ -82,6 +103,133 @@ internal sealed class DashboardForm : Form
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         _refreshTimer.Tick += (_, _) => RefreshData();
         _refreshTimer.Start();
+    }
+
+    private Control BuildQuickControlPanel()
+    {
+        _modeFontRegular = new Font("Segoe UI", 9f, FontStyle.Regular);
+        _modeFontBold = new Font("Segoe UI", 9f, FontStyle.Bold);
+
+        var group = new GroupBox
+        {
+            Text = "快捷控制与护航",
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 0, 8),
+        };
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 3,
+            Padding = new Padding(10, 6, 10, 8),
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var modeTitle = new Label
+        {
+            Text = "模式快捷切换",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 12, 4),
+            Font = _modeFontRegular,
+        };
+        var modeFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            WrapContents = true,
+            Margin = new Padding(0),
+        };
+        AddModeButton(modeFlow, ThermalMode.Auto, "自动温控（Auto）");
+        AddModeButton(modeFlow, ThermalMode.ForceMax, "锁死强冷（ForceMax）");
+        AddModeButton(modeFlow, ThermalMode.Normal, "EC 自主（Normal）");
+
+        grid.Controls.Add(modeTitle, 0, 0);
+        grid.Controls.Add(modeFlow, 1, 0);
+
+        var guardTitle = new Label
+        {
+            Text = "后台挂机护航",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 6, 12, 4),
+            Font = _modeFontRegular,
+        };
+        _sleepGuardToggle = new CheckBox
+        {
+            Text = "保持屏幕常亮（ES_DISPLAY_REQUIRED，防息屏进入 S0）",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 0, 2),
+            Font = _modeFontBold,
+        };
+        _sleepGuardToggle.CheckedChanged += OnSleepGuardToggled;
+
+        grid.Controls.Add(guardTitle, 0, 1);
+        grid.Controls.Add(_sleepGuardToggle, 1, 1);
+
+        _sleepGuardBanner = new Label
+        {
+            Text = "—",
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 4, 0, 0),
+            Font = _modeFontBold,
+            ForeColor = Color.DimGray,
+        };
+        grid.Controls.Add(_sleepGuardBanner, 0, 2);
+        grid.SetColumnSpan(_sleepGuardBanner, 2);
+
+        group.Controls.Add(grid);
+        return group;
+    }
+
+    private void AddModeButton(FlowLayoutPanel panel, ThermalMode mode, string text)
+    {
+        var button = new Button
+        {
+            Text = text,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(120, 28),
+            Margin = new Padding(0, 0, 8, 2),
+            FlatStyle = FlatStyle.Flat,
+            UseVisualStyleBackColor = false,
+            Font = _modeFontRegular,
+        };
+        button.FlatAppearance.BorderSize = 1;
+        button.Click += (_, _) =>
+        {
+            if (_syncing)
+            {
+                return;
+            }
+
+            _setMode(mode);
+            RefreshData();
+        };
+        _modeButtons[mode] = button;
+        panel.Controls.Add(button);
+    }
+
+    private void OnSleepGuardToggled(object? sender, EventArgs e)
+    {
+        if (_syncing)
+        {
+            return;
+        }
+
+        _toggleSleepGuard();
+        RefreshData();
     }
 
     private Control BuildDataPanel()
@@ -357,6 +505,52 @@ internal sealed class DashboardForm : Form
             : TelemetryStatusText.FormatProbeGuidance(data.DiagnosticState, data.ProbeError);
         SetValue("probeHint", string.IsNullOrEmpty(probeGuidance) ? "无" : probeGuidance);
         SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
+
+        SyncQuickControls(data);
+    }
+
+    private void SyncQuickControls(DashboardData data)
+    {
+        _syncing = true;
+        try
+        {
+            foreach (var (mode, button) in _modeButtons)
+            {
+                var active = mode == data.Mode;
+                button.BackColor = active ? Color.SteelBlue : SystemColors.Control;
+                button.ForeColor = active ? Color.White : SystemColors.ControlText;
+                button.FlatAppearance.BorderColor = active ? Color.SteelBlue : Color.Silver;
+                var targetFont = active ? _modeFontBold : _modeFontRegular;
+                if (!ReferenceEquals(button.Font, targetFont))
+                {
+                    button.Font = targetFont;
+                }
+            }
+
+            _sleepGuardToggle.Checked = data.SleepGuardActive;
+            _sleepGuardToggle.Enabled = !data.BlackoutTemporarySleepGuard && !data.BlackoutActive;
+
+            _sleepGuardBanner.Text = SleepGuardStatusText.Format(
+                isActive: data.SleepGuardActive,
+                isBlackoutTemporary: data.BlackoutTemporarySleepGuard,
+                configEnabled: data.SleepGuardConfigEnabled);
+            if (SleepGuardStatusText.IsWarning(data.SleepGuardActive))
+            {
+                _sleepGuardBanner.ForeColor = data.SleepGuardConfigEnabled
+                    ? Color.Firebrick
+                    : Color.DarkOrange;
+            }
+            else
+            {
+                _sleepGuardBanner.ForeColor = data.BlackoutTemporarySleepGuard
+                    ? Color.DimGray
+                    : Color.DarkGreen;
+            }
+        }
+        finally
+        {
+            _syncing = false;
+        }
     }
 
     private void SetValue(string key, string text)
@@ -408,7 +602,23 @@ internal sealed class DashboardForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _refreshTimer.Stop();
-        _refreshTimer.Dispose();
         base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _refreshTimer.Stop();
+            _refreshTimer.Dispose();
+        }
+
+        base.Dispose(disposing);
+
+        if (disposing)
+        {
+            _modeFontRegular?.Dispose();
+            _modeFontBold?.Dispose();
+        }
     }
 }

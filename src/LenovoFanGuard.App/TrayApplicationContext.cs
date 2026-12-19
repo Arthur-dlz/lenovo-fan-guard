@@ -878,7 +878,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        var form = new DashboardForm(BuildDashboardData, _config, OnDashboardConfigChanged);
+        var form = new DashboardForm(
+            BuildDashboardData,
+            _config,
+            OnDashboardConfigChanged,
+            TrySetMode,
+            ToggleSleepGuard);
         _dashboard = form;
         form.FormClosed += (_, _) => _dashboard = null;
         form.Show();
@@ -904,7 +909,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _telemetryFellBack,
             _timeoutNotified,
             _lhm.LastError,
-            _lhm.DiagnosticState);
+            _lhm.DiagnosticState,
+            _sleepGuard.IsActive,
+            _blackoutTemporarySleepGuard,
+            _config.SleepGuardEnabled,
+            _blackout is { IsDisposed: false });
     }
 
     /// <summary>
