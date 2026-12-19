@@ -48,4 +48,7 @@ public sealed class ThermalPolicyConfig
 
     /// <summary>是否启用纯黑护屏。</summary>
     public bool BlackoutScreenEnabled { get; set; }
+
+    /// <summary>是否抑制 PawnIO 缺失引导提示（「下次不再提示」），默认 false。</summary>
+    public bool SuppressPawnIoPrompt { get; set; }
 }

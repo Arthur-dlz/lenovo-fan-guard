@@ -40,6 +40,7 @@ public sealed class JsonConfigStoreTests : IDisposable
         Assert.Equal(ThermalPolicyConfigSanitizer.DefaultCpuThresholdPercent, cfg.CpuUsageThresholdPercent);
         Assert.False(cfg.SleepGuardEnabled);
         Assert.False(cfg.BlackoutScreenEnabled);
+        Assert.False(cfg.SuppressPawnIoPrompt);
     }
 
     [Fact]
@@ -146,6 +147,7 @@ public sealed class JsonConfigStoreTests : IDisposable
         Assert.Equal(ThermalPolicyConfigSanitizer.DefaultCpuThresholdPercent, cfg.CpuUsageThresholdPercent);
         Assert.False(cfg.SleepGuardEnabled);
         Assert.False(cfg.BlackoutScreenEnabled);
+        Assert.False(cfg.SuppressPawnIoPrompt);
     }
 
     // 本测试是「Mode 落盘文本形态」的唯一承担者：只读 JSON 文本、不做反序列化。
@@ -167,7 +169,7 @@ public sealed class JsonConfigStoreTests : IDisposable
                  {
                      "Mode", "HighThresholdCelsius", "LowThresholdCelsius", "HighDwellSeconds",
                      "LowDwellSeconds", "ForceMaxTimeout", "CpuUsageThresholdPercent",
-                     "SleepGuardEnabled", "BlackoutScreenEnabled",
+                     "SleepGuardEnabled", "BlackoutScreenEnabled", "SuppressPawnIoPrompt",
                  })
         {
             Assert.True(root.TryGetProperty(key, out _), $"缺少配置键 {key}");
@@ -198,6 +200,7 @@ public sealed class JsonConfigStoreTests : IDisposable
             CpuUsageThresholdPercent = 90,
             SleepGuardEnabled = true,
             BlackoutScreenEnabled = true,
+            SuppressPawnIoPrompt = true,
         };
 
         store.Save(original);
@@ -212,6 +215,7 @@ public sealed class JsonConfigStoreTests : IDisposable
         Assert.Equal(original.CpuUsageThresholdPercent, loaded.CpuUsageThresholdPercent);
         Assert.Equal(original.SleepGuardEnabled, loaded.SleepGuardEnabled);
         Assert.Equal(original.BlackoutScreenEnabled, loaded.BlackoutScreenEnabled);
+        Assert.Equal(original.SuppressPawnIoPrompt, loaded.SuppressPawnIoPrompt);
     }
 
     [Fact]

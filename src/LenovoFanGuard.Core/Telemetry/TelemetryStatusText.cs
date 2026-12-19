@@ -6,6 +6,25 @@ namespace LenovoFanGuard.Core.Telemetry;
 /// </summary>
 public static class TelemetryStatusText
 {
+    /// <summary>PawnIO 官方下载页地址（仅允许 HTTPS pawnio.eu）。</summary>
+    public const string PawnIoOfficialUrl = "https://pawnio.eu/";
+
+    /// <summary>PawnIO 官方 winget 安装命令。</summary>
+    public const string PawnIoWingetCommand = "winget install namazso.PawnIO";
+
+    /// <summary>
+    /// 是否应弹出 PawnIO 缺失引导提示（纯静态，可测）：仅当诊断状态为
+    /// <see cref="ProbeDiagnosticState.PawnIoMissing"/>、未勾选「下次不再提示」
+    /// 且当前无有效温度读数（含 HWiNFO 兜底）时返回 true。
+    /// </summary>
+    public static bool ShouldPromptPawnIoMissing(
+        ProbeDiagnosticState state,
+        TelemetrySnapshot? snapshot,
+        bool suppressed)
+        => state == ProbeDiagnosticState.PawnIoMissing
+           && !suppressed
+           && snapshot?.EffectiveTemperatureCelsius is null;
+
     /// <summary>数据来源显示名（A-5：如实显示 HwInfo 新源；兜底源文案含『兜底』）。</summary>
     public static string SourceDisplay(TelemetrySource source) => source switch
     {
@@ -84,7 +103,7 @@ public static class TelemetryStatusText
         {
             ProbeDiagnosticState.Ok => string.Empty,
             ProbeDiagnosticState.PawnIoMissing =>
-                "未检测到 PawnIO 驱动，请运行 winget install namazso.PawnIO 或启用 HWiNFO64 共享内存。",
+                $"未检测到 PawnIO 驱动，请运行 {PawnIoWingetCommand} 或启用 HWiNFO64 共享内存。",
             ProbeDiagnosticState.InsufficientPrivileges =>
                 "当前无管理员权限，无法读取 CPU 温度传感器；请以管理员身份运行。",
             ProbeDiagnosticState.NoTemperatureSensors =>

@@ -71,6 +71,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private bool _blackoutTemporarySleepGuard;
     private (string Title, string Text)? _startupNotice;
     private bool _probeNoticeChecked;
+    private bool _pendingPawnIoDialog;
+    private bool _pawnIoDialogOpen;
+    private static readonly string PawnIoOfficialHost = new Uri(TelemetryStatusText.PawnIoOfficialUrl).Host;
 
     public TrayApplicationContext()
     {
@@ -241,7 +244,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
         return item;
     }
 
-    private void OnTimerTick(object? sender, EventArgs e) => _shutdown.TryRunTimerTick(HandleTimerTick);
+    private void OnTimerTick(object? sender, EventArgs e)
+    {
+        _shutdown.TryRunTimerTick(HandleTimerTick);
+
+        // C3：模态 TaskDialog 必须在释放 ShutdownCoordinator._gate 后弹出，
+        // 避免阻塞非 UI 线程的 BeginSessionEnding/TryBeginShutdown 急停回写。
+        if (_pendingPawnIoDialog && !_pawnIoDialogOpen && !_shutdown.IsStopping)
+        {
+            _pendingPawnIoDialog = false;
+            ShowPawnIoMissingDialog();
+        }
+    }
 
     private void HandleTimerTick()
     {
@@ -469,8 +483,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         var state = _lhm.DiagnosticState;
         var error = _lhm.LastError;
-        if (state is ProbeDiagnosticState.PawnIoMissing
-            or ProbeDiagnosticState.InsufficientPrivileges
+        if (TelemetryStatusText.ShouldPromptPawnIoMissing(state, snapshot, _config.SuppressPawnIoPrompt))
+        {
+            _pendingPawnIoDialog = true;
+            return;
+        }
+
+        if (state is ProbeDiagnosticState.InsufficientPrivileges
             or ProbeDiagnosticState.OpenFailed)
         {
             var guidance = TelemetryStatusText.FormatProbeGuidance(state, error);
@@ -478,6 +497,93 @@ internal sealed class TrayApplicationContext : ApplicationContext
             {
                 ShowBalloon("温度探针诊断提示", guidance, ToolTipIcon.Warning);
             }
+        }
+    }
+
+    private void ShowPawnIoMissingDialog()
+    {
+        if (_pawnIoDialogOpen || _shutdown.IsStopping)
+        {
+            return;
+        }
+
+        _pawnIoDialogOpen = true;
+        try
+        {
+            var openButton = new TaskDialogCommandLinkButton("打开官网下载", TelemetryStatusText.PawnIoOfficialUrl);
+            var copyButton = new TaskDialogCommandLinkButton("复制 winget 命令", TelemetryStatusText.PawnIoWingetCommand);
+            var laterButton = new TaskDialogButton("稍后");
+            var verification = new TaskDialogVerificationCheckBox("下次不再提示") { Checked = false };
+
+            var page = new TaskDialogPage
+            {
+                Caption = "LenovoFanGuard — 未检测到 PawnIO 驱动",
+                Heading = "无法读取 CPU 温度传感器",
+                Text = "未检测到 PawnIO 驱动，且当前未获取到 HWiNFO64 共享内存温度。\n\n"
+                       + "安装 PawnIO 官方驱动后即可恢复温度读取，也可直接复制 winget 命令安装。",
+                Icon = TaskDialogIcon.Warning,
+                Verification = verification,
+                DefaultButton = laterButton,
+                Buttons = { openButton, copyButton, laterButton },
+            };
+
+            var result = TaskDialog.ShowDialog(page);
+            if (verification.Checked)
+            {
+                _config.SuppressPawnIoPrompt = true;
+                TrySave();
+            }
+
+            if (result == openButton)
+            {
+                OpenPawnIoOfficialUrl(TelemetryStatusText.PawnIoOfficialUrl);
+            }
+            else if (result == copyButton)
+            {
+                try
+                {
+                    Clipboard.SetText(TelemetryStatusText.PawnIoWingetCommand);
+                    ShowBalloon("已复制安装命令", TelemetryStatusText.PawnIoWingetCommand, ToolTipIcon.Info);
+                }
+                catch (Exception ex)
+                {
+                    ShowBalloon("复制命令失败", ex.Message, ToolTipIcon.Warning);
+                }
+            }
+        }
+        catch
+        {
+            ShowBalloon(
+                "温度探针诊断提示",
+                TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.PawnIoMissing),
+                ToolTipIcon.Warning);
+        }
+        finally
+        {
+            _pawnIoDialogOpen = false;
+        }
+    }
+
+    private void OpenPawnIoOfficialUrl(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                || uri.Scheme != Uri.UriSchemeHttps
+                || !string.Equals(uri.Host, PawnIoOfficialHost, StringComparison.OrdinalIgnoreCase))
+            {
+                ShowBalloon("无法打开下载链接", "链接校验未通过，已拒绝打开。", ToolTipIcon.Warning);
+                return;
+            }
+
+            using var _ = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowBalloon(
+                "打开下载链接失败",
+                $"请手动访问 {TelemetryStatusText.PawnIoOfficialUrl}（{ex.Message}）",
+                ToolTipIcon.Warning);
         }
     }
 
@@ -912,7 +1018,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             OnDashboardConfigChanged,
             TrySetMode,
             ToggleSleepGuard,
-            OpenLogDirectory);
+            OpenLogDirectory,
+            () => OpenPawnIoOfficialUrl(TelemetryStatusText.PawnIoOfficialUrl));
         _dashboard = form;
         form.FormClosed += (_, _) => _dashboard = null;
         form.Show();

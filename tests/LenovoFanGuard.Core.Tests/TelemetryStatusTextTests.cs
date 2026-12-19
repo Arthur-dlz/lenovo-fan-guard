@@ -147,4 +147,49 @@ public sealed class TelemetryStatusTextTests
         var openFailedNoErr = TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.OpenFailed, null);
         Assert.Contains("初始化失败", openFailedNoErr);
     }
+
+    [Fact]
+    public void PawnIoConstants_MatchOfficialUrlAndWingetCommand()
+    {
+        Assert.Equal("https://pawnio.eu/", TelemetryStatusText.PawnIoOfficialUrl);
+        Assert.Equal("winget install namazso.PawnIO", TelemetryStatusText.PawnIoWingetCommand);
+    }
+
+    [Theory]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, null, null, TelemetrySource.SystemTimesFallback, true)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, double.NaN, null, TelemetrySource.LibreHardwareMonitor, true)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, double.NaN, 70.0, TelemetrySource.HwInfo, false)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, double.PositiveInfinity, null, TelemetrySource.LibreHardwareMonitor, true)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, 62.5, null, TelemetrySource.HwInfo, false)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, null, 70.0, TelemetrySource.HwInfo, false)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, false, 58.0, null, TelemetrySource.LibreHardwareMonitor, false)]
+    [InlineData(ProbeDiagnosticState.PawnIoMissing, true, null, null, TelemetrySource.SystemTimesFallback, false)]
+    [InlineData(ProbeDiagnosticState.Ok, false, null, null, TelemetrySource.SystemTimesFallback, false)]
+    [InlineData(ProbeDiagnosticState.InsufficientPrivileges, false, null, null, TelemetrySource.SystemTimesFallback, false)]
+    [InlineData(ProbeDiagnosticState.NoTemperatureSensors, false, null, null, TelemetrySource.SystemTimesFallback, false)]
+    [InlineData(ProbeDiagnosticState.OpenFailed, false, null, null, TelemetrySource.SystemTimesFallback, false)]
+    public void ShouldPromptPawnIoMissing_EvaluatesStateSuppressionAndTemperature(
+        ProbeDiagnosticState state,
+        bool suppressed,
+        double? packageTemp,
+        double? coreMaxTemp,
+        TelemetrySource source,
+        bool expected)
+    {
+        var snapshot = Snapshot(package: packageTemp, coreMax: coreMaxTemp, usage: 30.0, source: source);
+        Assert.Equal(expected, TelemetryStatusText.ShouldPromptPawnIoMissing(state, snapshot, suppressed));
+    }
+
+    [Fact]
+    public void ShouldPromptPawnIoMissing_NullSnapshot_PromptsOnlyWhenMissingAndNotSuppressed()
+    {
+        Assert.True(TelemetryStatusText.ShouldPromptPawnIoMissing(
+            ProbeDiagnosticState.PawnIoMissing, snapshot: null, suppressed: false));
+        Assert.False(TelemetryStatusText.ShouldPromptPawnIoMissing(
+            ProbeDiagnosticState.PawnIoMissing, snapshot: null, suppressed: true));
+        Assert.False(TelemetryStatusText.ShouldPromptPawnIoMissing(
+            ProbeDiagnosticState.Ok, snapshot: null, suppressed: false));
+        Assert.False(TelemetryStatusText.ShouldPromptPawnIoMissing(
+            ProbeDiagnosticState.InsufficientPrivileges, snapshot: null, suppressed: false));
+    }
 }

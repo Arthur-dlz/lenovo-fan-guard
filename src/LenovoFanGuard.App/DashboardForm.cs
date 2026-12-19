@@ -37,6 +37,7 @@ internal sealed class DashboardForm : Form
     private readonly Func<ThermalMode, bool> _setMode;
     private readonly Action _toggleSleepGuard;
     private readonly Action _openLogDirectory;
+    private readonly Action _openPawnIoUrl;
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly Dictionary<string, Label> _valueLabels = new();
     private readonly Dictionary<ThermalMode, Button> _modeButtons = new();
@@ -44,6 +45,7 @@ internal sealed class DashboardForm : Form
     private Font _modeFontBold = null!;
     private CheckBox _sleepGuardToggle = null!;
     private Label _sleepGuardBanner = null!;
+    private LinkLabel _pawnIoLink = null!;
     private NumericUpDown _highTemperature = null!;
     private NumericUpDown _lowTemperature = null!;
     private NumericUpDown _highDwell = null!;
@@ -59,7 +61,8 @@ internal sealed class DashboardForm : Form
         Func<bool> applyConfig,
         Func<ThermalMode, bool> setMode,
         Action toggleSleepGuard,
-        Action openLogDirectory)
+        Action openLogDirectory,
+        Action openPawnIoUrl)
     {
         ArgumentNullException.ThrowIfNull(dataProvider);
         ArgumentNullException.ThrowIfNull(config);
@@ -67,6 +70,7 @@ internal sealed class DashboardForm : Form
         ArgumentNullException.ThrowIfNull(setMode);
         ArgumentNullException.ThrowIfNull(toggleSleepGuard);
         ArgumentNullException.ThrowIfNull(openLogDirectory);
+        ArgumentNullException.ThrowIfNull(openPawnIoUrl);
 
         _dataProvider = dataProvider;
         _config = config;
@@ -74,6 +78,7 @@ internal sealed class DashboardForm : Form
         _setMode = setMode;
         _toggleSleepGuard = toggleSleepGuard;
         _openLogDirectory = openLogDirectory;
+        _openPawnIoUrl = openPawnIoUrl;
 
         Text = "LenovoFanGuard 仪表盘";
         StartPosition = FormStartPosition.CenterScreen;
@@ -309,7 +314,7 @@ internal sealed class DashboardForm : Form
         AddDataRow(grid, "安全超时", "timeout");
         AddDataRow(grid, "数据来源", "source");
         AddDataRow(grid, "传感器状态", "sensor");
-        AddDataRow(grid, "诊断提示", "probeHint");
+        AddProbeHintRow(grid);
         AddDataRow(grid, "强冷超时提示", "timeoutNotified");
 
         group.Controls.Add(grid);
@@ -340,6 +345,59 @@ internal sealed class DashboardForm : Form
         grid.Controls.Add(titleLabel, 0, row);
         grid.Controls.Add(valueLabel, 1, row);
         _valueLabels[key] = valueLabel;
+    }
+
+    private void AddProbeHintRow(TableLayoutPanel grid)
+    {
+        var row = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var titleLabel = new Label
+        {
+            Text = "诊断提示",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 9f),
+        };
+
+        var container = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = Padding.Empty,
+        };
+        container.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var valueLabel = new Label
+        {
+            Text = "—",
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Consolas", 10f),
+            Margin = Padding.Empty,
+        };
+        _pawnIoLink = new LinkLabel
+        {
+            Text = $"打开 PawnIO 官网下载（{TelemetryStatusText.PawnIoOfficialUrl}）",
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            Visible = false,
+            Font = new Font("Segoe UI", 9f),
+            Margin = new Padding(0, 2, 0, 0),
+        };
+        _pawnIoLink.LinkClicked += (_, _) => _openPawnIoUrl();
+
+        container.Controls.Add(valueLabel, 0, 0);
+        container.Controls.Add(_pawnIoLink, 0, 1);
+
+        grid.Controls.Add(titleLabel, 0, row);
+        grid.Controls.Add(container, 1, row);
+        _valueLabels["probeHint"] = valueLabel;
     }
 
     private Control BuildSettingsPanel()
@@ -566,6 +624,8 @@ internal sealed class DashboardForm : Form
             ? "当前由 HWiNFO64 共享内存兜底提供温度（LHM 未提供有效温度）。"
             : TelemetryStatusText.FormatProbeGuidance(data.DiagnosticState, data.ProbeError);
         SetValue("probeHint", string.IsNullOrEmpty(probeGuidance) ? "无" : probeGuidance);
+        _pawnIoLink.Visible = TelemetryStatusText.ShouldPromptPawnIoMissing(
+            data.DiagnosticState, snapshot, suppressed: false);
         SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
 
         SyncQuickControls(data);
