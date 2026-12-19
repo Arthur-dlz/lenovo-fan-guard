@@ -43,6 +43,7 @@ internal sealed class DashboardForm : Form
     private readonly Dictionary<ThermalMode, Button> _modeButtons = new();
     private Font _modeFontRegular = null!;
     private Font _modeFontBold = null!;
+    private Icon? _formIcon;
     private CheckBox _sleepGuardToggle = null!;
     private Label _sleepGuardBanner = null!;
     private LinkLabel _pawnIoLink = null!;
@@ -81,6 +82,19 @@ internal sealed class DashboardForm : Form
         _openPawnIoUrl = openPawnIoUrl;
 
         Text = "LenovoFanGuard 仪表盘";
+        try
+        {
+            using var associated = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? Application.ExecutablePath);
+            if (associated is not null)
+            {
+                _formIcon = (Icon)associated.Clone();
+                Icon = _formIcon;
+            }
+        }
+        catch
+        {
+            // 图标读取失败不影响仪表盘正常显示。
+        }
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -741,6 +755,8 @@ internal sealed class DashboardForm : Form
         {
             _modeFontRegular?.Dispose();
             _modeFontBold?.Dispose();
+            _formIcon?.Dispose();
+            _formIcon = null;
         }
     }
 }

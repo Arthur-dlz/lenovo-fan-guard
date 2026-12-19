@@ -1,4 +1,10 @@
+<p>
+  <img src="docs/assets/logo.png" alt="LenovoFanGuard" width="88" align="left" />
+</p>
+
 # LenovoFanGuard
+
+<br clear="left" />
 
 轻量、可测试、可长期演进的 Windows 硬件温控与风扇守护工具。首测机型
 **Lenovo V15 G4 IRH (83FU) / i5-13420H / Windows 11**，目标场景是 S0 Modern Standby 下
@@ -151,6 +157,18 @@ dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
 - [轻量发布验证记录（t18）](docs/t18-轻量发布验证记录.md)
 - [ADR 001：EnergyDrv 而非直写 EC](docs/ADR/001-energy-drv-over-ec.md)
 - [ADR 002：.NET WinForms + LibreHardwareMonitorLib](docs/ADR/002-dotnet-winforms.md)
+
+## 开源许可与第三方致谢
+
+本项目采用 MIT 许可协议，详见 [LICENSE](LICENSE)；全部随附运行时依赖、测试依赖及未随附外部组件的完整声明与许可文本见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+感谢以下开源项目与外部组件：
+
+- `LibreHardwareMonitorLib`（MPL-2.0，未修改 NuGet 引用）
+- `HidSharp`（Apache-2.0）
+- `.NET` 基础库（MIT）
+- `Seraksab/Hwinfo.SharedMemory.Net`（MIT，共享内存布局参考）
+- 外部可选组件：`PawnIO`（用户自行安装）、`HWiNFO64`（可选共享内存来源）
 
 ## License
 

@@ -8,6 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 高 DPI 走 WinForms SDK 推荐配置，避免清单 dpiAware 触发 WFO0003。 -->
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>Assets\LenovoFanGuard.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\LenovoFanGuard.Core\LenovoFanGuard.Core.csproj" />
