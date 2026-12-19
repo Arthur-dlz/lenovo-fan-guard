@@ -69,4 +69,142 @@ public sealed class ProbeErrorDiagnosticsTests
 
         Assert.Equal("InvalidOperationException: open failed", provider.LastError);
     }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenPawnIoMissing_ReportsPawnIoMissingWithoutOpening()
+    {
+        var openCalled = false;
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => false,
+            isElevated: () => true,
+            open: () => openCalled = true,
+            readSensors: () => Array.Empty<LibreHardwareSensorReading>());
+
+        Assert.Equal(ProbeDiagnosticState.PawnIoMissing, probe.DiagnosticState);
+        Assert.False(openCalled);
+        Assert.False(probe.TryRead(out _));
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenNotElevated_ReportsInsufficientPrivilegesWithoutOpening()
+    {
+        var openCalled = false;
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => false,
+            open: () => openCalled = true,
+            readSensors: () => Array.Empty<LibreHardwareSensorReading>());
+
+        Assert.Equal(ProbeDiagnosticState.InsufficientPrivileges, probe.DiagnosticState);
+        Assert.False(openCalled);
+        Assert.False(probe.TryRead(out _));
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenOpenThrows_ReportsOpenFailedAndRetainsLastError()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => true,
+            open: () => throw new InvalidOperationException("driver open failed"),
+            readSensors: () => Array.Empty<LibreHardwareSensorReading>());
+
+        Assert.Equal(ProbeDiagnosticState.OpenFailed, probe.DiagnosticState);
+        Assert.NotNull(probe.LastError);
+        Assert.Contains("driver open failed", probe.LastError);
+        Assert.False(probe.TryRead(out _));
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenOpenSucceedsButNoFiniteTemperature_ReportsNoTemperatureSensors()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => true,
+            open: () => { },
+            readSensors: () => new[]
+            {
+                new LibreHardwareSensorReading("CPU Package", LibreHardwareSensorKind.Temperature, double.NaN),
+                new LibreHardwareSensorReading("CPU Total", LibreHardwareSensorKind.Load, 15.0),
+            });
+
+        Assert.Equal(ProbeDiagnosticState.NoTemperatureSensors, probe.DiagnosticState);
+        Assert.True(probe.TryRead(out _));
+        Assert.Equal(ProbeDiagnosticState.NoTemperatureSensors, probe.DiagnosticState);
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenFiniteTemperatureRead_ReportsOk()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => true,
+            open: () => { },
+            readSensors: () => new[]
+            {
+                new LibreHardwareSensorReading("CPU Package", LibreHardwareSensorKind.Temperature, 62.5),
+            });
+
+        Assert.True(probe.TryRead(out _));
+        Assert.Equal(ProbeDiagnosticState.Ok, probe.DiagnosticState);
+    }
+
+    [Fact]
+    public void LibreHardwareTelemetryProvider_TransparentlyExposesDiagnosticState()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => false,
+            isElevated: () => true,
+            open: () => { },
+            readSensors: () => Array.Empty<LibreHardwareSensorReading>());
+        var provider = new LibreHardwareTelemetryProvider(probe);
+
+        Assert.Equal(ProbeDiagnosticState.PawnIoMissing, provider.DiagnosticState);
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenOnlyUnmappedTemperatureSensor_ReportsNoTemperatureSensors()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => true,
+            open: () => { },
+            readSensors: () => new[]
+            {
+                new LibreHardwareSensorReading("CPU Core #1 Distance to TjMax", LibreHardwareSensorKind.Temperature, 30.0),
+                new LibreHardwareSensorReading("CPU Core #1 Average", LibreHardwareSensorKind.Temperature, 55.0),
+            });
+
+        Assert.True(probe.TryRead(out _));
+        Assert.Equal(ProbeDiagnosticState.NoTemperatureSensors, probe.DiagnosticState);
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenIsElevatedThrows_ReportsOpenFailedAndRetainsLastError()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => throw new UnauthorizedAccessException("token check failed"),
+            open: () => { },
+            readSensors: () => Array.Empty<LibreHardwareSensorReading>());
+
+        Assert.Equal(ProbeDiagnosticState.OpenFailed, probe.DiagnosticState);
+        Assert.NotNull(probe.LastError);
+        Assert.Contains("token check failed", probe.LastError);
+    }
+
+    [Fact]
+    public void LibreHardwareProbe_WhenTryReadThrows_ReportsOpenFailedAndRetainsLastError()
+    {
+        using var probe = new LibreHardwareProbe(
+            isPawnIoInstalled: () => true,
+            isElevated: () => true,
+            open: () => { },
+            readSensors: () => throw new InvalidOperationException("sensor read boom"));
+
+        Assert.False(probe.TryRead(out _));
+        Assert.Equal(ProbeDiagnosticState.OpenFailed, probe.DiagnosticState);
+        Assert.NotNull(probe.LastError);
+        Assert.Contains("sensor read boom", probe.LastError);
+    }
 }

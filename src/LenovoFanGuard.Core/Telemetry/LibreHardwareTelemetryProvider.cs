@@ -25,6 +25,9 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
     /// <summary>探针失败诊断留痕透传（D-1）：UI『传感器状态』尾注可查。</summary>
     public string? LastError => _probe.LastError;
 
+    /// <summary>探针诊断状态透传（t15）：供 CLI/UI 展示可操作指引。</summary>
+    public ProbeDiagnosticState DiagnosticState => _probe.DiagnosticState;
+
     public bool TryRead([NotNullWhen(true)] out TelemetrySnapshot? snapshot)
     {
         snapshot = null;
@@ -67,9 +70,7 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
                         {
                             coreMaxSensor ??= reading.Value;
                         }
-                        else if (Contains(reading.Name, "CPU Core #")
-                                 && !Contains(reading.Name, "Distance")
-                                 && !Contains(reading.Name, "Average")
+                        else if (IsPerCoreTemperatureSensor(reading.Name)
                                  && reading.Value is { } coreValue
                                  && (perCoreMax is null || coreValue > perCoreMax.Value))
                         {
@@ -136,6 +137,16 @@ public sealed class LibreHardwareTelemetryProvider : ITelemetryProvider, IDispos
         _disposed = true;
         _probe.Dispose();
     }
+
+    internal static bool IsMappedCpuTemperatureSensor(string name)
+        => Contains(name, "CPU Package")
+           || Contains(name, "Core Max")
+           || IsPerCoreTemperatureSensor(name);
+
+    private static bool IsPerCoreTemperatureSensor(string name)
+        => Contains(name, "CPU Core #")
+           && !Contains(name, "Distance")
+           && !Contains(name, "Average");
 
     private static bool Contains(string name, string token)
         => name.Contains(token, StringComparison.OrdinalIgnoreCase);

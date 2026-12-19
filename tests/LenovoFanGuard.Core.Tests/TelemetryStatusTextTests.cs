@@ -121,4 +121,30 @@ public sealed class TelemetryStatusTextTests
         Assert.Contains("兜底", TelemetryStatusText.SourceDisplay(TelemetrySource.SystemTimesFallback));
         Assert.Equal("LibreHardwareMonitor", TelemetryStatusText.SourceDisplay(TelemetrySource.LibreHardwareMonitor));
     }
+
+    [Fact]
+    public void FormatProbeGuidance_ReturnsActionableChineseGuidanceForEachState()
+    {
+        Assert.Equal(string.Empty, TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.Ok));
+
+        var pawnIoMissing = TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.PawnIoMissing);
+        Assert.Contains("PawnIO", pawnIoMissing);
+        Assert.Contains("winget install namazso.PawnIO", pawnIoMissing);
+        Assert.Contains("HWiNFO", pawnIoMissing);
+
+        var notElevated = TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.InsufficientPrivileges);
+        Assert.Contains("管理员权限", notElevated);
+
+        var noTemp = TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.NoTemperatureSensors);
+        Assert.Contains("温度传感器", noTemp);
+        Assert.Contains("PawnIO", noTemp);
+
+        var openFailedWithErr = TelemetryStatusText.FormatProbeGuidance(
+            ProbeDiagnosticState.OpenFailed, "Win32Exception: access denied");
+        Assert.Contains("初始化失败", openFailedWithErr);
+        Assert.Contains("access denied", openFailedWithErr);
+
+        var openFailedNoErr = TelemetryStatusText.FormatProbeGuidance(ProbeDiagnosticState.OpenFailed, null);
+        Assert.Contains("初始化失败", openFailedNoErr);
+    }
 }

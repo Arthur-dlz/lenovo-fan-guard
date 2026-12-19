@@ -1,4 +1,5 @@
 using LenovoFanGuard.Cli;
+using LenovoFanGuard.Core.Telemetry;
 using Xunit;
 
 namespace LenovoFanGuard.Core.Tests;
@@ -187,5 +188,65 @@ public sealed class CliCommandsTests
         {
             CliCommands.ClearEmergencyRestore();
         }
+    }
+
+    [Fact]
+    public void FormatTelemetryDiagnosticLine_WhenOk_ReturnsNull()
+    {
+        Assert.Null(CliCommands.FormatTelemetryDiagnosticLine(ProbeDiagnosticState.Ok, lastError: null));
+    }
+
+    [Fact]
+    public void FormatTelemetryDiagnosticLine_WhenFailing_IncludesStateGuidanceAndLastError()
+    {
+        var line = CliCommands.FormatTelemetryDiagnosticLine(
+            ProbeDiagnosticState.InsufficientPrivileges,
+            lastError: "UnauthorizedAccessException: denied");
+
+        Assert.NotNull(line);
+        Assert.Contains("diagnostic=InsufficientPrivileges", line);
+        Assert.Contains("管理员权限", line);
+        Assert.Contains("lastError=UnauthorizedAccessException: denied", line);
+    }
+
+    [Fact]
+    public void FormatTelemetryDiagnosticLine_WhenMissingPawnIoWithoutError_IncludesInstallHint()
+    {
+        var line = CliCommands.FormatTelemetryDiagnosticLine(
+            ProbeDiagnosticState.PawnIoMissing,
+            lastError: null);
+
+        Assert.NotNull(line);
+        Assert.Contains("diagnostic=PawnIoMissing", line);
+        Assert.Contains("winget install namazso.PawnIO", line);
+        Assert.DoesNotContain("lastError=", line);
+    }
+
+    [Fact]
+    public void FormatTelemetryDiagnosticLine_WhenOpenFailed_IncludesSingleLineErrorOnce()
+    {
+        var line = CliCommands.FormatTelemetryDiagnosticLine(
+            ProbeDiagnosticState.OpenFailed,
+            lastError: "Win32Exception: open boom\r\ndetail line");
+
+        Assert.NotNull(line);
+        Assert.Contains("diagnostic=OpenFailed", line);
+        Assert.DoesNotContain("\r", line);
+        Assert.DoesNotContain("\n", line);
+        Assert.Contains("lastError=Win32Exception: open boom detail line", line);
+        Assert.Equal(1, line.Split("open boom", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void FormatTelemetryDiagnosticLine_WhenNoTemperatureSensors_IncludesGuidance()
+    {
+        var line = CliCommands.FormatTelemetryDiagnosticLine(
+            ProbeDiagnosticState.NoTemperatureSensors,
+            lastError: null);
+
+        Assert.NotNull(line);
+        Assert.Contains("diagnostic=NoTemperatureSensors", line);
+        Assert.Contains("温度传感器", line);
+        Assert.DoesNotContain("lastError=", line);
     }
 }

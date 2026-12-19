@@ -67,6 +67,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private BlackoutScreenForm? _blackout;
     private bool _blackoutTemporarySleepGuard;
     private (string Title, string Text)? _startupNotice;
+    private bool _probeNoticeChecked;
 
     public TrayApplicationContext()
     {
@@ -268,6 +269,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         HandleTelemetryTransition();
+        MaybeShowProbeDiagnosticBalloon();
         EvaluateAutoPolicy();
         RefreshTray();
         UpdateMenuState();
@@ -408,6 +410,46 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _telemetryFellBack = false;
                 ShowBalloon("传感器已恢复", "遥测读取恢复正常，自动温控继续。", ToolTipIcon.Info);
                 break;
+        }
+    }
+
+    private void MaybeShowProbeDiagnosticBalloon()
+    {
+        if (_probeNoticeChecked)
+        {
+            return;
+        }
+
+        TelemetrySnapshot? snapshot;
+        bool telemetryFailing;
+        lock (_snapshotGate)
+        {
+            snapshot = _latestSnapshot;
+            telemetryFailing = _telemetryFailing;
+        }
+
+        if (snapshot is null && !telemetryFailing)
+        {
+            return;
+        }
+
+        _probeNoticeChecked = true;
+        if (snapshot?.EffectiveTemperatureCelsius is not null)
+        {
+            return;
+        }
+
+        var state = _lhm.DiagnosticState;
+        var error = _lhm.LastError;
+        if (state is ProbeDiagnosticState.PawnIoMissing
+            or ProbeDiagnosticState.InsufficientPrivileges
+            or ProbeDiagnosticState.OpenFailed)
+        {
+            var guidance = TelemetryStatusText.FormatProbeGuidance(state, error);
+            if (!string.IsNullOrEmpty(guidance))
+            {
+                ShowBalloon("温度探针诊断提示", guidance, ToolTipIcon.Warning);
+            }
         }
     }
 
@@ -827,6 +869,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         if (_dashboard is { IsDisposed: false })
         {
+            if (_dashboard.WindowState == FormWindowState.Minimized)
+            {
+                _dashboard.WindowState = FormWindowState.Normal;
+            }
+
             _dashboard.Activate();
             return;
         }
@@ -856,7 +903,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             telemetryFailing,
             _telemetryFellBack,
             _timeoutNotified,
-            _lhm.LastError);
+            _lhm.LastError,
+            _lhm.DiagnosticState);
     }
 
     /// <summary>

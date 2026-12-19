@@ -14,7 +14,8 @@ internal sealed record DashboardData(
     bool TelemetryFailing,
     bool TelemetryFallenBack,
     bool TimeoutNotified,
-    string? ProbeError);
+    string? ProbeError,
+    ProbeDiagnosticState DiagnosticState = ProbeDiagnosticState.Ok);
 
 /// <summary>
 /// 仪表盘：左侧实时数据（封装温度/最高核心/功耗/占用/降频/档位/强冷剩余/来源），
@@ -53,12 +54,12 @@ internal sealed class DashboardForm : Form
 
         Text = "LenovoFanGuard 仪表盘";
         StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        MinimizeBox = false;
-        // notCovered（B-1 遮挡修复，纯 UI 排版，App 无测试工程）：默认 DPI 下阈值设置
-        // 5 行 + 状态行完整可见不被裁切，数据面板（上半）12 行全字段可见——待实机人工核验。
-        ClientSize = new Size(600, 620);
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = true;
+        MinimizeBox = true;
+        // t15：为诊断提示及后续 t16/t17 面板预留可调窗口尺寸与根容器 AutoScroll。
+        ClientSize = new Size(680, 720);
+        MinimumSize = new Size(600, 560);
 
         var root = new TableLayoutPanel
         {
@@ -66,6 +67,7 @@ internal sealed class DashboardForm : Form
             ColumnCount = 1,
             RowCount = 2,
             Padding = new Padding(12),
+            AutoScroll = true,
         };
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 60f));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 40f));
@@ -106,6 +108,7 @@ internal sealed class DashboardForm : Form
         AddDataRow(grid, "安全超时", "timeout");
         AddDataRow(grid, "数据来源", "source");
         AddDataRow(grid, "传感器状态", "sensor");
+        AddDataRow(grid, "诊断提示", "probeHint");
         AddDataRow(grid, "强冷超时提示", "timeoutNotified");
 
         group.Controls.Add(grid);
@@ -128,6 +131,7 @@ internal sealed class DashboardForm : Form
         {
             Text = "—",
             Dock = DockStyle.Fill,
+            AutoSize = true,
             TextAlign = ContentAlignment.MiddleLeft,
             Font = new Font("Consolas", 10f),
         };
@@ -347,6 +351,11 @@ internal sealed class DashboardForm : Form
         // 禁止显示『正常』；LHM 连续失败两分支既有文案一字不改（notCovered：纯 UI 排版不可测）。
         SetValue("sensor", TelemetryStatusText.SensorStatus(
             data.TelemetryFailing, data.TelemetryFallenBack, snapshot, data.ProbeError));
+        var probeGuidance = snapshot?.EffectiveTemperatureCelsius is not null
+                            && snapshot.Source == TelemetrySource.HwInfo
+            ? "当前由 HWiNFO64 共享内存兜底提供温度（LHM 未提供有效温度）。"
+            : TelemetryStatusText.FormatProbeGuidance(data.DiagnosticState, data.ProbeError);
+        SetValue("probeHint", string.IsNullOrEmpty(probeGuidance) ? "无" : probeGuidance);
         SetValue("timeoutNotified", data.TimeoutNotified ? "已提示" : "未触发");
     }
 

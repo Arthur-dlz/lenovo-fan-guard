@@ -18,6 +18,9 @@ public interface ILibreHardwareProbe : IDisposable
     /// <summary>最近一次失败的诊断留痕（类型+消息+HRESULT/Win32 码）；成功不清除，可为 null。</summary>
     string? LastError { get; }
 
+    /// <summary>当前探针诊断状态；默认 Ok（兼容只关注 LastError 的既有实现/测试替身）。</summary>
+    ProbeDiagnosticState DiagnosticState => ProbeDiagnosticState.Ok;
+
     /// <summary>读取当前 CPU 传感器快照；无可用数据或读取失败返回 false。</summary>
     bool TryRead(out IReadOnlyList<LibreHardwareSensorReading> readings);
 }

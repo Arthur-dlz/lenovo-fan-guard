@@ -126,6 +126,7 @@ internal static class CliCommands
                 lhm,
                 new FallbackTelemetryProvider(hwinfo, new SystemTimesTelemetryProvider())));
             var anySuccess = false;
+            var anyTemperature = false;
 
             for (var i = 0; i < samples; i++)
             {
@@ -137,6 +138,11 @@ internal static class CliCommands
                 if (provider.TryRead(out var snapshot))
                 {
                     anySuccess = true;
+                    if (snapshot.EffectiveTemperatureCelsius is not null)
+                    {
+                        anyTemperature = true;
+                    }
+
                     Console.WriteLine(
                         $"source={snapshot.Source} packageTemp={Format(snapshot.CpuPackageTemperatureCelsius)} " +
                         $"coreMax={Format(snapshot.MaxCoreTemperatureCelsius)} power={Format(snapshot.PackagePowerWatts)} " +
@@ -148,8 +154,39 @@ internal static class CliCommands
                 }
             }
 
+            if (!anySuccess || !anyTemperature)
+            {
+                var diagnostic = FormatTelemetryDiagnosticLine(lhm.DiagnosticState, lhm.LastError);
+                if (diagnostic is not null)
+                {
+                    Console.WriteLine(diagnostic);
+                }
+            }
+
             return anySuccess ? 0 : NotCoveredExitCode;
         });
+    }
+
+    internal static string? FormatTelemetryDiagnosticLine(ProbeDiagnosticState state, string? lastError)
+    {
+        if (state == ProbeDiagnosticState.Ok)
+        {
+            return null;
+        }
+
+        var guidance = TelemetryStatusText.FormatProbeGuidance(state, probeError: null);
+        var line = $"diagnostic={state}";
+        if (!string.IsNullOrEmpty(guidance))
+        {
+            line += $" guidance=\"{guidance}\"";
+        }
+
+        if (!string.IsNullOrWhiteSpace(lastError))
+        {
+            line += $" lastError={lastError.ReplaceLineEndings(" ")}";
+        }
+
+        return line;
     }
 
     private static int RunLevels(Dictionary<string, string?> options)

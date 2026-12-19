@@ -76,6 +76,25 @@ public static class TelemetryStatusText
                || snapshot.MaxCoreTemperatureCelsius is not null)
            && snapshot.EffectiveTemperatureCelsius is null;
 
+    /// <summary>
+    /// 探针诊断指引文案（纯静态，不碰 PawnIo/权限 API）：供仪表盘提示行与 CLI 诊断输出使用。
+    /// </summary>
+    public static string FormatProbeGuidance(ProbeDiagnosticState state, string? probeError = null)
+        => state switch
+        {
+            ProbeDiagnosticState.Ok => string.Empty,
+            ProbeDiagnosticState.PawnIoMissing =>
+                "未检测到 PawnIO 驱动，请运行 winget install namazso.PawnIO 或启用 HWiNFO64 共享内存。",
+            ProbeDiagnosticState.InsufficientPrivileges =>
+                "当前无管理员权限，无法读取 CPU 温度传感器；请以管理员身份运行。",
+            ProbeDiagnosticState.NoTemperatureSensors =>
+                "已连接但未读到有效 CPU 温度传感器，请确认 PawnIO 驱动或 HWiNFO64 共享内存状态。",
+            ProbeDiagnosticState.OpenFailed => string.IsNullOrWhiteSpace(probeError)
+                ? "硬件探针初始化失败，请确认 PawnIO 驱动或以管理员身份运行。"
+                : $"硬件探针初始化失败：{Truncate(probeError, 120)}",
+            _ => string.Empty,
+        };
+
     private static string Truncate(string text, int maxLength)
         => text.Length <= maxLength ? text : text[..maxLength] + "…";
 }
