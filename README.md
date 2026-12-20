@@ -158,9 +158,9 @@ dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
 - [ADR 001：EnergyDrv 而非直写 EC](docs/ADR/001-energy-drv-over-ec.md)
 - [ADR 002：.NET WinForms + LibreHardwareMonitorLib](docs/ADR/002-dotnet-winforms.md)
 
-## 开源许可与第三方致谢
+## 许可与第三方致谢
 
-本项目采用 MIT 许可协议，详见 [LICENSE](LICENSE)；全部随附运行时依赖、测试依赖及未随附外部组件的完整声明与许可文本见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+本项目采用 MITNC-1.0（MIT + NO CLAUDE）许可协议，详见 [LICENSE](LICENSE)；全部随附运行时依赖、测试依赖及未随附外部组件的完整声明与许可文本见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 感谢以下开源项目与外部组件：
 
@@ -172,4 +172,4 @@ dotnet run --project src/LenovoFanGuard.Cli -- sleepguard --minutes 6
 
 ## License
 
-MIT，见 [LICENSE](LICENSE)。
+MITNC-1.0（MIT + NO CLAUDE），见 [LICENSE](LICENSE)。

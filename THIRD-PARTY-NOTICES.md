@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-LenovoFanGuard itself is licensed under the **MIT License** (see [LICENSE](LICENSE)).
+LenovoFanGuard itself is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (see [LICENSE](LICENSE)). Third-party components listed below remain under their own licenses.
 
 This document lists the third-party software components redistributed with, referenced by, used to test, or optionally interacted with by LenovoFanGuard.
 
